@@ -116,13 +116,28 @@ class Process:
 
         # if only filename was specified assume it is located at the
         # system32 folder to prevent potential dll hijacking
-        if not dirname:
+        bare_name = not dirname
+
+        if bare_name:
             dirname = self.ql.os.winsys
 
         # reconstruct the dll virtual path
         vpath = ntpath.join(dirname, basename)
 
-        return self.ql.os.path.virtual_to_host_path(vpath), basename.casefold()
+        host_path = self.ql.os.path.virtual_to_host_path(vpath)
+
+        # if the dll is not present in the system directory, fall back to the
+        # directory the main binary was loaded from; like the real windows
+        # loader, user-defined dlls shipped next to the executable take
+        # precedence over nothing at all
+        if not os.path.exists(host_path) and bare_name:
+            appdir = os.path.dirname(os.path.abspath(self.path))
+            candidate = os.path.join(appdir, basename)
+
+            if os.path.exists(candidate):
+                host_path = candidate
+
+        return host_path, basename.casefold()
     
     def init_function_tables(self, pe: pefile.PE, image_base: int):
         """Parse function table data for the given PE file.
