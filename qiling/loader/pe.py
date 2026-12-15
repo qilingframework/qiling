@@ -693,9 +693,20 @@ class Process:
                     if not dll_base:
                         continue
 
-                for imp in unbound_imports:
-                    iat = self.import_address_table[dll_name]
+                # Canonicalize the dll name the same way load_dll does. Some
+                # binaries (e.g. ones produced by packers such as MPRESS)
+                # write import descriptors without a file extension
+                # (legal PE, resolved by the real windows loader), which
+                # would not match the canonical import_address_table key.
+                _, canon_dll_name = self.__get_path_elements(dll_name)
 
+                iat = self.import_address_table.get(canon_dll_name)
+
+                if iat is None:
+                    self.ql.log.warning(f'Could not locate import address table for {dll_name}')
+                    continue
+
+                for imp in unbound_imports:
                     if imp.name:
                         if imp.name not in iat:
                             self.ql.log.debug(f'Error in loading function {imp.name.decode()} ({orig_dll_name}){", probably misdirected" if redirected else ""}')
