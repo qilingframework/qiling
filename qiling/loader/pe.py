@@ -1007,9 +1007,21 @@ class QlLoaderPE(QlLoader, Process):
         elif pe is None:
             self.ql.mem.map(self.entry_point, self.ql.os.code_ram_size, info="[shellcode]")
 
+            # shellcode has no pe image, but code walking the ldr table expects every module to have a readable
+            # pe header (e.g. to look for exports). provide a stub one with no export directory
+            stub_size = 0x1000
+            stub_base = self.ql.mem.map_anywhere(stub_size, info='[shellcode pe stub]')
+            self.ql.mem.write(stub_base, b'MZ'.ljust(0x3c, b'\x00') + (0x40).to_bytes(4, 'little') + b'PE\x00\x00')
+
+            self.pe_image_address = stub_base
+            self.images.append(Image(stub_base, stub_base + stub_size, 'shellcode'))
+
             self.init_teb()
             self.init_peb()
             self.init_ldr_data()
+
+            # the process image is the first entry in the ldr table, as it is for a regular pe
+            self.add_ldr_data_table_entry('shellcode')
 
             # write shellcode to memory
             self.ql.mem.write(self.entry_point, self.ql.code)
