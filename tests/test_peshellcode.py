@@ -47,6 +47,32 @@ class PEShellcodeTest(unittest.TestCase):
         ql.run()
         del ql
 
+    def test_ldr_first_entry_is_process_image(self):
+        # fetch DllBase of the first entry in InLoadOrderModuleList, then of the one that follows it
+        x86_first = bytes.fromhex('64a1300000008b400c8b400c8b4018')
+        x86_next = bytes.fromhex('64a1300000008b400c8b400c8b008b4018')
+        x64_first = bytes.fromhex('65488b042560000000488b4018488b4010488b4030')
+        x64_next = bytes.fromhex('65488b042560000000488b4018488b4010488b00488b4030')
+
+        cases = (
+            (QL_ARCH.X86, r'../examples/rootfs/x86_windows', 'eax', x86_first, x86_next),
+            (QL_ARCH.X8664, r'../examples/rootfs/x8664_windows', 'rax', x64_first, x64_next),
+        )
+
+        for archtype, rootfs, reg, first, following in cases:
+            for code, expected_name in ((first, None), (following, 'ntdll.dll')):
+                with self.subTest(arch=archtype, expected=expected_name):
+                    ql = Qiling(code=code, rootfs=rootfs, archtype=archtype, ostype=QL_OS.WINDOWS, verbose=QL_VERBOSE.OFF)
+                    ql.run(begin=ql.loader.entry_point, end=ql.loader.entry_point + len(code))
+
+                    if expected_name is None:
+                        expected = ql.loader.pe_image_address
+                    else:
+                        expected = ql.loader.get_image_by_name(expected_name, casefold=True).base
+
+                    self.assertEqual(expected, ql.arch.regs.read(reg))
+                    del ql
+
     def test_read_ptr32(self):
         ql = Qiling(code=POINTER_TEST, rootfs=r'../examples/rootfs/x86_windows', archtype=QL_ARCH.X86, ostype=QL_OS.WINDOWS, verbose=QL_VERBOSE.OFF)
 
