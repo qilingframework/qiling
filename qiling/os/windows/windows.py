@@ -192,11 +192,31 @@ class QlOsWindows(QlOs):
                     ql.log.debug("%s Exception Found" % api_name)
 
                     raise QlErrorSyscallError("Windows API Implementation Error")
+            elif not self.__is_system_image(address):
+                # the address belongs to a user-defined dll (i.e. one not
+                # loaded from the system directory); this is not a windows
+                # api call but a plain function in the guest image, so just
+                # let its real code execute
+                return
             else:
                 ql.log.warning(f'api {api_name} ({entry["dll"]}) is not implemented')
 
                 if ql.debug_stop:
                     raise QlErrorSyscallNotFound("Windows API implementation not found")
+
+    def __is_system_image(self, address: int) -> bool:
+        """Check whether an address belongs to an image loaded from the
+        system directory (as opposed to a user-defined dll shipped next
+        to the executable, or the main binary itself)."""
+
+        image = self.ql.loader.find_containing_image(address)
+
+        if image is None:
+            return False
+
+        winsys = self.path.transform_to_real_path(self.winsys)
+
+        return image.path.startswith(winsys)
 
     def run(self):
         if self.ql.exit_point is not None:
