@@ -4,8 +4,8 @@
 #
 
 from qiling import Qiling
-from qiling.exception import QlErrorNotImplemented
 from qiling.os.windows.api import *
+from qiling.os.windows.const import *
 from qiling.os.windows.fncc import *
 
 # BOOL IsWow64Process(
@@ -17,14 +17,20 @@ from qiling.os.windows.fncc import *
     'Wow64Process' : PBOOL
 })
 def hook_IsWow64Process(ql: Qiling, address: int, params):
+    hProcess = params["hProcess"]
     Wow64Process = params["Wow64Process"]
 
-    if ql.arch.bits != 32:
-        raise QlErrorNotImplemented("API not implemented")
+    # emulation is limited to a single process: accept the current process pseudo handle (-1)
+    # and the value returned by GetCurrentProcess, which is the pid
+    mask = (1 << ql.arch.bits) - 1
+    pid = ql.os.profile.getint("KERNEL", "pid")
 
-    false = b'\x00'
-    # true = b'\x01'
+    if (hProcess & mask) not in (mask, pid):
+        ql.os.last_error = ERROR_INVALID_HANDLE
+        return 0
 
-    ql.mem.write(Wow64Process, false)
+    # the emulated guest is never running under WOW64: a 64-bit guest is native, and a 32-bit
+    # guest is emulated on top of a 32-bit OS
+    ql.mem.write_ptr(Wow64Process, 0, 4)
 
     return 1
