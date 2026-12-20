@@ -37,6 +37,14 @@ class WineCollectorTest(unittest.TestCase):
 
         self.files = {'ntdll.dll': b'wine ntdll', 'kernel32.dll': b'wine kernel32'}
 
+        self.nls = os.path.join(tmp.name, 'nls')
+        os.makedirs(self.nls)
+
+        self.nls_files = {'locale.nls': b'locale table', 'c_1252.nls': b'code page'}
+
+        for name, data in self.nls_files.items():
+            self.write(os.path.join(self.nls, name), data)
+
         for name, data in self.files.items():
             self.write(os.path.join(self.wine, 'x86_64-windows', name), data)
 
@@ -109,6 +117,45 @@ class WineCollectorTest(unittest.TestCase):
         self.collect(expect={name: sha256(data) for name, data in self.files.items()})
 
         self.assertEqual(self.read('ntdll.dll'), b'wine ntdll')
+
+    def test_nls_files_are_copied_next_to_the_dlls_and_recorded(self):
+        self.collect(nls_dir=self.nls)
+
+        for name, data in self.nls_files.items():
+            self.assertEqual(self.read(name), data)
+
+        with open(os.path.join(self.rootfs, 'Windows', 'wine-overlay.json')) as f:
+            files = json.load(f)['files']
+
+        self.assertEqual(files, {name: sha256(data) for name, data in {**self.files, **self.nls_files}.items()})
+
+    def test_an_existing_nls_file_is_replaced_whatever_its_case(self):
+        self.write(os.path.join(self.sysdir, 'LOCALE.NLS'), b'old table')
+
+        self.collect(nls_dir=self.nls)
+
+        self.assertEqual(sorted(n for n in os.listdir(self.sysdir) if n.casefold() == 'locale.nls'), ['locale.nls'])
+        self.assertEqual(self.read('locale.nls'), b'locale table')
+
+    def test_nls_files_are_checked_against_the_pinned_manifest_too(self):
+        pinned = {name: sha256(data) for name, data in {**self.files, **self.nls_files}.items()}
+        pinned['c_1252.nls'] = sha256(b'some other table')
+
+        self.write(os.path.join(self.sysdir, 'locale.nls'), b'old table')
+
+        with self.assertRaises(ValueError) as ctx:
+            self.collect(nls_dir=self.nls, expect=pinned)
+
+        self.assertIn('c_1252.nls', str(ctx.exception))
+        self.assertEqual(self.read('locale.nls'), b'old table')
+
+    def test_a_missing_nls_directory_fails_before_anything_is_changed(self):
+        self.write(os.path.join(self.sysdir, 'ntdll.dll'), b'shim ntdll')
+
+        with self.assertRaises(FileNotFoundError):
+            self.collect(nls_dir=os.path.join(self.nls, 'nosuch'))
+
+        self.assertEqual(self.read('ntdll.dll'), b'shim ntdll')
 
     def test_wine_dir_may_be_the_dll_directory_itself(self):
         direct = os.path.join(self.wine, 'x86_64-windows')

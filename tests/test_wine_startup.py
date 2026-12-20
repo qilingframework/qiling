@@ -14,7 +14,7 @@ from qiling import Qiling
 from qiling.const import QL_VERBOSE
 from qiling.os.windows.wine_startup import WineStartup
 
-# a copy of the x8664_windows rootfs with Wine's DLLs overlaid, see examples/scripts/winecollector.py
+# a copy of the x8664_windows rootfs with Wine's DLLs and nls files overlaid, see examples/scripts/winecollector.py (--nls-dir)
 WINE_ROOTFS = os.environ.get('QL_WINE_ROOTFS')
 
 WINE_PROFILE = {'WINE': {'enabled': 'true'}}
@@ -76,7 +76,7 @@ class WineStartupTest(unittest.TestCase):
         for name in (b'__wine_syscall_dispatcher', b'__wine_unix_call_dispatcher', b'__wine_unixlib_handle'):
             self.assertNotEqual(ql.mem.read_ptr(ntdll[name], 8), 0, name)
 
-    def test_ntdll_maps_kernel32_and_its_imports_and_gets_as_far_as_the_locale(self):
+    def test_ntdll_maps_kernel32_and_its_imports_sets_up_the_locale_and_wants_threads(self):
         ql = self.make_ql(profile=WINE_PROFILE)
         startup = ql.loader.wine_startup
         original_params = ql.loader.PEB.ProcessParameters
@@ -105,8 +105,10 @@ class WineStartupTest(unittest.TestCase):
         loaded = {os.path.basename(image.path).casefold() for image in ql.loader.images}
         self.assertTrue({'kernel32.dll', 'kernelbase.dll'} <= loaded, loaded)
 
-        # the next thing it needs is the locale
-        self.assertEqual(startup.blocker[1], 'NtInitializeNlsFiles')
+        # it looks for the manifest of the executable, sets up the locale from the nls tables of the overlay, and then wants
+        # to know about the threads of the process
+        self.assertEqual(names[-5:], ['NtOpenFile', 'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr', 'NtGetNextThread'])
+        self.assertEqual(startup.blocker[1], 'NtGetNextThread')
 
     def test_default_mode_is_unchanged(self):
         # the stock rootfs: the default mode must keep loading the shim dlls

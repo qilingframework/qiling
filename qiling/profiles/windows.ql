@@ -30,6 +30,8 @@ entry_point = 0x1000000
 # experimental: map wine's ntdll natively and let it load the other dlls, instead of emulating
 # them. requires wine's dlls in the rootfs, see examples/scripts/winecollector.py
 enabled = false
+# where the nls tables of wine (locale.nls, c_1252.nls...) are looked up
+nlsdir = C:\Windows\System32
 
 [KERNEL]
 pid = 1996

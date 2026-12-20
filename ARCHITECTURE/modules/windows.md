@@ -29,6 +29,7 @@ to loaders; UEFI and DOS have separate owners.
 | [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile`, `NtFsControlFile` (`FSCTL_GET_OBJECT_ID` only: an id from device and inode) over the rootfs (synchronous only) |
 | [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
 | [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation`, `NtQueryInformationToken` (pseudo token handles: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (image information, debug port, execute flags) |
+| [ntlocale.py](../../qiling/os/windows/ntlocale.py) | Locale: `NtInitializeNlsFiles`, `NtGetNlsSectionPtr` (case map, code pages, normalization, sort keys; each file mapped once, read only), default locale and UI language queries from the profile; tables come from `[WINE] nlsdir` (default `System32`) |
 | [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtQuerySection` (basic, image information): PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
@@ -102,8 +103,8 @@ implementation. No universal Windows fixture compiler version is declared.
   in `WineStartup.blocker`. As of the Wine 10.0 overlay, init gets through heap
   creation, process-parameter parsing, registry settings, the token and the
   process image information, then maps `kernel32.dll` and `kernelbase.dll` with
-  its own loader (sections, protections) and stops at `NtInitializeNlsFiles`
-  (locale setup). x64 only.
+  its own loader (sections, protections), sets up the locale from the nls
+  tables of the overlay and stops at `NtGetNextThread`. x64 only.
   `WineStartup.init_teb` sets the TEB fields Wine's unix side owns (activation
   context stack, static unicode string, client id).
   `NtSyscallDispatcher` compensates `rip` for unicorn skipping the 2-byte
@@ -141,9 +142,9 @@ Windows CI prerequisites. See [tooling](cli-build.md) for fixture preparation.
 ## Wine DLL Overlay
 
 Wine's PE DLLs are not shipped (LGPL, large). `winecollector.py --wine-dir <dir
-holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--expect
-<manifest>]` replaces `ntdll`, `kernelbase` and `kernel32` in
-`<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
+holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--nls-dir
+<dir of the *.nls files>] [--expect <manifest>]` replaces `ntdll`, `kernelbase` and
+`kernel32` (and copies the nls files) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
 `<rootfs>/Windows/wine-overlay.json`. It verifies everything before touching
 the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
 shared fixture checkout, so the overlay stays out of git. `--expect` pins the
