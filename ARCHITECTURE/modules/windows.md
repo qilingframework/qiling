@@ -25,6 +25,9 @@ to loaders; UEFI and DOS have separate owners.
 | [dlls/](../../qiling/os/windows/dlls/), [api.py](../../qiling/os/windows/api.py) | DLL hook implementations and exported namespace |
 | [handle.py](../../qiling/os/windows/handle.py): `HandleManager`; [registry.py](../../qiling/os/windows/registry.py): `RegistryManager` | Guest object IDs and hive/overlay state |
 | [nthandles.py](../../qiling/os/windows/nthandles.py): `register` | NT handle syscalls (`NtClose`, `NtDuplicateObject`, `NtQueryObject`) over `ql.os.handle_manager`; current process only |
+| [ntmemory.py](../../qiling/os/windows/ntmemory.py): `NtVirtualMemory`, `memory_of` | NT virtual memory: reserve/commit/decommit/release with per-page protection over `ql.mem`; also keeps the views of sections (`map_view`) |
+| [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile` over the rootfs (synchronous only) |
+| [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`: PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
@@ -70,6 +73,17 @@ implementation. No universal Windows fixture compiler version is declared.
   handles -1..-6 are accepted by `NtClose` and ignored. `NtQueryObject` uses the
   real class numbers (basic 0, name 1), unlike `ObjectBasicInformation` in
   `const.py`, which the older `ZwQueryObject` shim depends on.
+- NT memory (`ntmemory.py`) is its own model, separate from the heap-based
+  `VirtualAlloc` shim: an allocation is mapped with no access and split in runs
+  of reserved or committed pages; reserved pages report `Protect = 0`. Memory
+  that other code mapped (images, stacks, TEB) can be queried and re-protected
+  but not freed (`STATUS_UNABLE_TO_FREE_VM`), and views of sections are removed
+  with `NtUnmapViewOfSection`, not `NtFreeVirtualMemory`. `ZeroBits` and
+  top-down allocation are ignored. A section view of a file is a private copy
+  taken at map time. File syscalls resolve names through `ql.os.path` (rootfs
+  containment, case-insensitive); only `\\??\\`/`\\DosDevices\\` names and
+  directory-relative opens are supported, and standard stream handles are not
+  readable or writable through them yet.
 - Wine mode (`[WINE] enabled = true` in the profile, off by default;
   needs the DLL overlay below) maps only Wine's `ntdll` natively
   (`load_dll(..., native=True)`: exports are not intercepted, imports are not

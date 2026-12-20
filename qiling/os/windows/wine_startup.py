@@ -20,8 +20,8 @@ from typing import Callable, Mapping, Optional, Union
 
 from qiling import Qiling
 from qiling.os.const import POINTER
-from qiling.os.windows import nthandles
-from qiling.os.windows.const import STATUS_SUCCESS
+from qiling.os.windows import ntfile, nthandles, ntmemory, ntsection
+from qiling.os.windows.const import MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_SUCCESS
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
 
 UNIX_CALL_LOAD_SO_DLL           = 0
@@ -190,8 +190,8 @@ class WineStartup:
 
         # keep clear of the low addresses, which the guest allocates from, and of null
         stack = self.loader.stack_address
-        base = ql.mem.find_free_space(0x4000, minaddr=stack - 0x100000, maxaddr=stack, align=0x1000)
-        ql.mem.map(base, 0x4000, info='[wine startup]')
+        base = ql.mem.find_free_space(0x2000, minaddr=stack - 0x100000, maxaddr=stack, align=0x1000)
+        ql.mem.map(base, 0x2000, info='[wine startup]')
 
         syscall_stub, unix_call_stub, exit_stub = base, base + 0x10, base + 0x20
 
@@ -207,14 +207,21 @@ class WineStartup:
         ql.hook_address(self.__on_unix_call, unix_call_stub)
         ql.hook_address(lambda ql: ql.emu_stop(), exit_stub)
 
-        params = self.__build_process_parameters(base + 0x1000, 0x2000)
+        # ntdll frees the parameters it was given once it has copied them, so they need an allocation of their own
+        status, params, size = ntmemory.memory_of(ql).allocate(0, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+        assert status == STATUS_SUCCESS
+
+        self.__build_process_parameters(params, size)
         self.loader.PEB.ProcessParameters = params
 
-        context = base + 0x3000
+        context = base + 0x1000
         self.__build_start_context(context, ntdll[b'RtlUserThreadStart'], exe_entry)
 
         self.backend.register('NtContinue')(nt_continue)
         nthandles.register(self.backend)
+        ntmemory.register(self.backend)
+        ntfile.register(self.backend)
+        ntsection.register(self.backend)
 
         ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
 

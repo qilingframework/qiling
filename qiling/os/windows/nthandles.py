@@ -22,6 +22,13 @@ from qiling.os.windows.const import (
 from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 
+class NtCloseable:
+    """Base class of the objects that handles refer to and that have host resources to release."""
+
+    def close(self) -> None:
+        raise NotImplementedError
+
+
 # options of NtDuplicateObject
 DUPLICATE_CLOSE_SOURCE = 0x1
 DUPLICATE_SAME_ACCESS  = 0x2
@@ -42,11 +49,11 @@ def _is_pseudo(handle: int) -> bool:
     return PSEUDO_HANDLE_MIN <= handle <= 0xffffffffffffffff
 
 
-def _is_current_process(ql: Qiling, handle: int) -> bool:
+def is_current_process(ql: Qiling, handle: int) -> bool:
     return handle == 0xffffffffffffffff or handle == ql.os.pid
 
 
-def _lookup(ql: Qiling, value: int) -> 'Handle | None':
+def lookup_handle(ql: Qiling, value: int) -> 'Handle | None':
     """Find a kernel handle; the predefined handles are not."""
 
     manager = ql.os.handle_manager
@@ -66,10 +73,17 @@ def nt_close(ql: Qiling, args: NtSyscallArgs) -> int:
     if _is_pseudo(value):
         return STATUS_SUCCESS
 
-    if _lookup(ql, value) is None:
+    if lookup_handle(ql, value) is None:
         return STATUS_INVALID_HANDLE
 
-    ql.os.handle_manager.delete(value)
+    manager = ql.os.handle_manager
+    obj = manager.get(value).obj
+
+    manager.delete(value)
+
+    # duplicated handles share their object, which lives on until the last of them is closed
+    if isinstance(obj, NtCloseable) and not any(handle.obj is obj for handle in manager.handles.values()):
+        obj.close()
 
     return STATUS_SUCCESS
 
@@ -81,10 +95,10 @@ def nt_duplicate_object(ql: Qiling, args: NtSyscallArgs) -> int:
     source_process, source, target_process, target = args[0], args[1], args[2], args[3]
     access, options = args[4] & 0xffffffff, args[6] & 0xffffffff
 
-    if not (_is_current_process(ql, source_process) and _is_current_process(ql, target_process)):
+    if not (is_current_process(ql, source_process) and is_current_process(ql, target_process)):
         return STATUS_INVALID_HANDLE
 
-    handle = _lookup(ql, source)
+    handle = lookup_handle(ql, source)
 
     if handle is None:
         return STATUS_INVALID_HANDLE
@@ -108,7 +122,7 @@ def nt_query_object(ql: Qiling, args: NtSyscallArgs) -> int:
 
     value, info_class, buffer, length, return_length = args[0], args[1] & 0xffffffff, args[2], args[3] & 0xffffffff, args[4]
 
-    handle = _lookup(ql, value)
+    handle = lookup_handle(ql, value)
 
     if handle is None:
         return STATUS_INVALID_HANDLE

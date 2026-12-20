@@ -39,47 +39,19 @@ class WineStartupTest(unittest.TestCase):
         for name in (b'__wine_syscall_dispatcher', b'__wine_unix_call_dispatcher', b'__wine_unixlib_handle'):
             self.assertNotEqual(ql.mem.read_ptr(ntdll[name], 8), 0, name)
 
-    def test_without_a_backend_ntdll_stops_at_its_first_syscall(self):
-        ql = self.make_ql(profile=WINE_PROFILE)
-        startup = ql.loader.wine_startup
-
-        ql.run(timeout=60_000_000)
-
-        # the process heap is created before anything else
-        self.assertEqual(startup.blocker[1], 'NtAllocateVirtualMemory')
-        self.assertEqual([name for _, name in startup.trace], ['NtAllocateVirtualMemory'])
-
-    def test_process_init_gets_past_its_parameters_with_memory_syscalls(self):
+    def test_process_init_gets_through_heap_creation_and_its_parameters(self):
         ql = self.make_ql(profile=WINE_PROFILE)
         startup = ql.loader.wine_startup
         original_params = ql.loader.PEB.ProcessParameters
-
-        @startup.backend.register('NtAllocateVirtualMemory')
-        def allocate(ql, args):
-            # (process, &base, zero bits, &size, type, protection)
-            size = ql.mem.align_up(ql.mem.read_ptr(args[3], 8), 0x1000)
-            base = ql.mem.read_ptr(args[1], 8) or ql.mem.find_free_space(size, align=0x10000)
-
-            if ql.mem.is_available(base, size):
-                ql.mem.map(base, size)
-
-            ql.mem.write_ptr(args[1], base, 8)
-            ql.mem.write_ptr(args[3], size, 8)
-
-            return 0
-
-        @startup.backend.register('NtFreeVirtualMemory')
-        def free(ql, args):
-            return 0
 
         ql.run(timeout=90_000_000)
 
         names = [name for _, name in startup.trace]
 
-        # ntdll copied the parameters we built into a block of its own, released ours, and went on
-        # to open the working directory
-        self.assertEqual(names[-2:], ['NtFreeVirtualMemory', 'NtOpenFile'])
-        self.assertEqual(startup.blocker[1], 'NtOpenFile')
+        # the process heap is reserved and committed, ntdll copies the parameters we built into a block
+        # of its own, releases ours, opens the working directory and asks about its volume
+        self.assertEqual(names, ['NtAllocateVirtualMemory'] * 3 + ['NtFreeVirtualMemory', 'NtOpenFile', 'NtQueryVolumeInformationFile'])
+        self.assertEqual(startup.blocker[1], 'NtQueryVolumeInformationFile')
         self.assertNotEqual(ql.loader.PEB.ProcessParameters, original_params)
 
     def test_default_mode_is_unchanged(self):
