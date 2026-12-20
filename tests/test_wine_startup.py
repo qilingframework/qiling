@@ -76,7 +76,7 @@ class WineStartupTest(unittest.TestCase):
         for name in (b'__wine_syscall_dispatcher', b'__wine_unix_call_dispatcher', b'__wine_unixlib_handle'):
             self.assertNotEqual(ql.mem.read_ptr(ntdll[name], 8), 0, name)
 
-    def test_process_init_gets_as_far_as_file_system_controls(self):
+    def test_ntdll_maps_kernel32_and_its_imports_and_gets_as_far_as_the_locale(self):
         ql = self.make_ql(profile=WINE_PROFILE)
         startup = ql.loader.wine_startup
         original_params = ql.loader.PEB.ProcessParameters
@@ -86,17 +86,27 @@ class WineStartupTest(unittest.TestCase):
         names = [name for _, name in startup.trace]
 
         # the process heap, the parameters (ntdll copies the ones we built and frees ours), the working directory and
-        # its volume, the user and the registry settings of ntdll, the image of the process, and its files
-        self.assertEqual(names, [
+        # its volume, the user and the registry settings of ntdll, the image information of the process
+        self.assertEqual(names[:19], [
             'NtAllocateVirtualMemory', 'NtAllocateVirtualMemory', 'NtAllocateVirtualMemory', 'NtFreeVirtualMemory',
             'NtOpenFile', 'NtQueryVolumeInformationFile',
             'NtOpenKey', 'NtQuerySystemInformation', 'NtQueryInformationToken', 'NtCreateKey', 'NtOpenKey', 'NtClose',
             'NtOpenKey', 'NtOpenKey', 'NtQueryValueKey', 'NtClose',
-            'NtQueryInformationProcess', 'NtSetInformationProcess', 'NtQueryVirtualMemory',
-            'NtOpenFile', 'NtOpenFile', 'NtFsControlFile'
+            'NtQueryInformationProcess', 'NtSetInformationProcess', 'NtQueryVirtualMemory'
         ])
-        self.assertEqual(startup.blocker[1], 'NtFsControlFile')
         self.assertNotEqual(ql.loader.PEB.ProcessParameters, original_params)
+
+        # then it loads kernel32 and, as that imports it, kernelbase: it finds the file, identifies it, makes a section
+        # of it, checks what it is, and maps it
+        load = ['NtOpenFile', 'NtOpenFile', 'NtFsControlFile', 'NtCreateSection', 'NtQuerySection', 'NtClose', 'NtMapViewOfSection']
+        self.assertEqual(names[19:26], load)
+        self.assertEqual(names[26:33], load)
+
+        loaded = {os.path.basename(image.path).casefold() for image in ql.loader.images}
+        self.assertTrue({'kernel32.dll', 'kernelbase.dll'} <= loaded, loaded)
+
+        # the next thing it needs is the locale
+        self.assertEqual(startup.blocker[1], 'NtInitializeNlsFiles')
 
     def test_default_mode_is_unchanged(self):
         # the stock rootfs: the default mode must keep loading the shim dlls

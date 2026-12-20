@@ -16,11 +16,13 @@ from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
 from qiling.os.windows.const import (
     STATUS_ACCESS_DENIED,
     STATUS_END_OF_FILE,
+    STATUS_BUFFER_TOO_SMALL,
     STATUS_FILE_IS_A_DIRECTORY,
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
     STATUS_NOT_A_DIRECTORY,
+    STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_NAME_COLLISION,
     STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_OBJECT_PATH_NOT_FOUND,
@@ -45,6 +47,7 @@ from qiling.os.windows.ntfile import (
     FILE_SUPERSEDE,
     FILE_SUPERSEDED,
     FILE_ATTRIBUTE_DIRECTORY,
+    FSCTL_GET_OBJECT_ID,
     GENERIC_READ,
     GENERIC_WRITE,
     register
@@ -57,6 +60,7 @@ NTREADFILE   = 0x06
 NTWRITEFILE  = 0x08
 NTQUERYINFO  = 0x11
 NTCLOSE      = 0x0f
+NTFSCONTROL  = 0x4c
 
 TABLE = {
     NTCREATEFILE : 'NtCreateFile',
@@ -64,7 +68,8 @@ TABLE = {
     NTREADFILE   : 'NtReadFile',
     NTWRITEFILE  : 'NtWriteFile',
     NTQUERYINFO  : 'NtQueryInformationFile',
-    NTCLOSE      : 'NtClose'
+    NTCLOSE      : 'NtClose',
+    NTFSCONTROL  : 'NtFsControlFile'
 }
 
 TEST_DIR = 'C:\\Windows\\Temp\\qlnttest'
@@ -350,6 +355,42 @@ class NtFileTest(unittest.TestCase):
         self.assertEqual(self.query(handle, 0x7f), STATUS_INVALID_INFO_CLASS)
         self.assertEqual(self.query(handle, FILE_STANDARD_INFORMATION, length=4), STATUS_INFO_LENGTH_MISMATCH)
         self.assertEqual(self.query(0x1234, FILE_STANDARD_INFORMATION), STATUS_INVALID_HANDLE)
+
+    # NtFsControlFile
+
+    def fs_control(self, handle: int, code: int, length: int = 64) -> int:
+        # (file, event, apc routine, apc context, io status, code, input, input length, output, output length)
+        return self.syscall(NTFSCONTROL, handle, 0, 0, 0, stack=(self.IOSB, code, 0, 0, self.INFO, length))
+
+    def object_id(self, name: str) -> bytes:
+        self.assertEqual(self.open(self.dos(name)), STATUS_SUCCESS)
+        self.assertEqual(self.fs_control(self.handle(), FSCTL_GET_OBJECT_ID), STATUS_SUCCESS)
+        self.assertEqual(self.io_status(), (STATUS_SUCCESS, 64))
+
+        return bytes(self.ql.mem.read(self.INFO, 16))
+
+    def test_object_ids_identify_files(self):
+        open(self.host('one.dll'), 'w').close()
+        open(self.host('two.dll'), 'w').close()
+
+        first = self.object_id('one.dll')
+
+        self.assertEqual(self.object_id('one.dll'), first)
+        self.assertEqual(self.object_id('ONE.DLL'), first)
+        self.assertNotEqual(self.object_id('two.dll'), first)
+
+    def test_fs_control_rejects_bad_requests(self):
+        open(self.host('ctl.dll'), 'w').close()
+        self.open(self.dos('ctl.dll'))
+        handle = self.handle()
+
+        self.assertEqual(self.fs_control(handle, FSCTL_GET_OBJECT_ID, length=16), STATUS_BUFFER_TOO_SMALL)
+        self.assertEqual(self.fs_control(handle, 0x900a8), STATUS_NOT_IMPLEMENTED)
+        self.assertEqual(self.fs_control(0x1234, FSCTL_GET_OBJECT_ID), STATUS_INVALID_HANDLE)
+
+        plain = Handle(obj='not a file')
+        self.manager.append(plain)
+        self.assertEqual(self.fs_control(plain.id, FSCTL_GET_OBJECT_ID), STATUS_OBJECT_TYPE_MISMATCH)
 
 
 if __name__ == "__main__":

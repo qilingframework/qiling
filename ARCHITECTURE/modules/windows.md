@@ -26,10 +26,10 @@ to loaders; UEFI and DOS have separate owners.
 | [handle.py](../../qiling/os/windows/handle.py): `HandleManager`; [registry.py](../../qiling/os/windows/registry.py): `RegistryManager` | Guest object IDs and hive/overlay state |
 | [nthandles.py](../../qiling/os/windows/nthandles.py): `register` | NT handle syscalls (`NtClose`, `NtDuplicateObject`, `NtQueryObject`) over `ql.os.handle_manager`; current process only |
 | [ntmemory.py](../../qiling/os/windows/ntmemory.py): `NtVirtualMemory`, `memory_of` | NT virtual memory: reserve/commit/decommit/release with per-page protection over `ql.mem`; also keeps the views of sections (`map_view`) |
-| [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile` over the rootfs (synchronous only) |
+| [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile`, `NtFsControlFile` (`FSCTL_GET_OBJECT_ID` only: an id from device and inode) over the rootfs (synchronous only) |
 | [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
 | [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation`, `NtQueryInformationToken` (pseudo token handles: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (image information, debug port, execute flags) |
-| [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`: PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
+| [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtQuerySection` (basic, image information): PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
@@ -101,7 +101,9 @@ implementation. No universal Windows fixture compiler version is declared.
   `WineStartup.trace`; without a handler the first one stops the run and is kept
   in `WineStartup.blocker`. As of the Wine 10.0 overlay, init gets through heap
   creation, process-parameter parsing, registry settings, the token and the
-  process image information, and stops at `NtFsControlFile`. x64 only.
+  process image information, then maps `kernel32.dll` and `kernelbase.dll` with
+  its own loader (sections, protections) and stops at `NtInitializeNlsFiles`
+  (locale setup). x64 only.
   `WineStartup.init_teb` sets the TEB fields Wine's unix side owns (activation
   context stack, static unicode string, client id).
   `NtSyscallDispatcher` compensates `rip` for unicorn skipping the 2-byte

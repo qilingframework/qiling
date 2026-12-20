@@ -26,7 +26,9 @@ from qiling.os.windows.const import (
     STATUS_CONFLICTING_ADDRESSES,
     STATUS_INVALID_HANDLE,
     STATUS_IMAGE_NOT_AT_BASE,
+    STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_IMAGE_FORMAT,
+    STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER,
     STATUS_NOT_MAPPED_VIEW,
     STATUS_OBJECT_TYPE_MISMATCH,
@@ -37,7 +39,7 @@ from qiling.os.windows.handle import Handle, HandleManager
 from qiling.os.windows.ntfile import NtFile
 from qiling.os.windows.ntmemory import memory_of
 from qiling.os.windows import ntmemory, ntsection
-from qiling.os.windows.ntsection import SEC_COMMIT, SEC_IMAGE
+from qiling.os.windows.ntsection import SEC_COMMIT, SEC_IMAGE, SECTION_BASIC_INFORMATION, SECTION_IMAGE_INFORMATION
 from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
 
 NTCREATESECTION = 0x4a
@@ -45,13 +47,15 @@ NTMAPVIEW       = 0x28
 NTUNMAPVIEW     = 0x2a
 NTFREE          = 0x1e
 NTQUERY         = 0x23
+NTQUERYSECTION  = 0x51
 
 TABLE = {
     NTCREATESECTION : 'NtCreateSection',
     NTMAPVIEW       : 'NtMapViewOfSection',
     NTUNMAPVIEW     : 'NtUnmapViewOfSection',
     NTFREE          : 'NtFreeVirtualMemory',
-    NTQUERY         : 'NtQueryVirtualMemory'
+    NTQUERY         : 'NtQueryVirtualMemory',
+    NTQUERYSECTION  : 'NtQuerySection'
 }
 
 CURRENT_PROCESS = 0xffffffffffffffff
@@ -318,6 +322,55 @@ class NtSectionTest(unittest.TestCase):
         self.assertEqual(self.map(plain.id)[0], STATUS_OBJECT_TYPE_MISMATCH)
         self.assertEqual(self.map(0x1234)[0], STATUS_INVALID_HANDLE)
         self.assertEqual(self.map(section, process=0x4321)[0], STATUS_INVALID_HANDLE)
+
+
+    # NtQuerySection
+
+    def query_section(self, section: int, info_class: int, length: int = 0x40) -> int:
+        return self.syscall(NTQUERYSECTION, section, info_class, self.SCRATCH + 0x200, length, stack=(self.SCRATCH + 0x1f0,))
+
+    def test_the_image_information_of_a_section_is_that_of_its_file(self):
+        pe = pefile.PE(self.IMAGE, fast_load=True)
+        _, section = self.create_section(SEC_IMAGE, file=self.file_handle(self.IMAGE))
+
+        self.assertEqual(self.query_section(section, SECTION_IMAGE_INFORMATION), STATUS_SUCCESS)
+
+        transfer, _, _, _, subsystem, _, _, _, _, _, _, machine = struct.unpack('<QI4xQQIHHHHHHH', bytes(self.ql.mem.read(self.SCRATCH + 0x200, 0x32)))
+
+        # the image is not mapped, so the entry point is that of its preferred base
+        self.assertEqual(transfer, pe.OPTIONAL_HEADER.ImageBase + pe.OPTIONAL_HEADER.AddressOfEntryPoint)
+        self.assertEqual((subsystem, machine), (pe.OPTIONAL_HEADER.Subsystem, pe.FILE_HEADER.Machine))
+        self.assertEqual(self.ql.mem.read_ptr(self.SCRATCH + 0x1f0, 4), 0x40)
+
+    def test_the_basic_information_of_a_section(self):
+        path = self.data_file(b'x' * 0x1800)
+        _, section = self.create_section(SEC_COMMIT, file=self.file_handle(path))
+
+        self.assertEqual(self.query_section(section, SECTION_BASIC_INFORMATION), STATUS_SUCCESS)
+
+        base, attributes, size = struct.unpack('<QI4xQ', bytes(self.ql.mem.read(self.SCRATCH + 0x200, 0x18)))
+
+        self.assertEqual((base, attributes, size), (0, SEC_COMMIT, 0x1800))
+
+        _, image = self.create_section(SEC_IMAGE, file=self.file_handle(self.IMAGE))
+        self.query_section(image, SECTION_BASIC_INFORMATION)
+
+        self.assertEqual(self.ql.mem.read_ptr(self.SCRATCH + 0x208, 4), SEC_IMAGE)
+
+    def test_section_queries_reject_bad_requests(self):
+        _, section = self.create_section(SEC_IMAGE, file=self.file_handle(self.IMAGE))
+        plain = Handle(obj='not a section')
+        self.manager.append(plain)
+
+        self.assertEqual(self.query_section(section, 0x7f), STATUS_INVALID_INFO_CLASS)
+        self.assertEqual(self.query_section(section, SECTION_IMAGE_INFORMATION, length=0x10), STATUS_INFO_LENGTH_MISMATCH)
+        self.assertEqual(self.query_section(0x1234, SECTION_BASIC_INFORMATION), STATUS_INVALID_HANDLE)
+        self.assertEqual(self.query_section(plain.id, SECTION_BASIC_INFORMATION), STATUS_OBJECT_TYPE_MISMATCH)
+
+        # only an image section has image information
+        data = self.data_file(b'x')
+        _, other = self.create_section(SEC_COMMIT, file=self.file_handle(data))
+        self.assertEqual(self.query_section(other, SECTION_IMAGE_INFORMATION), STATUS_INVALID_PARAMETER)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from typing import Optional
 from qiling import Qiling
 from qiling.os.windows.const import (
     STATUS_ACCESS_DENIED,
+    STATUS_BUFFER_TOO_SMALL,
     STATUS_END_OF_FILE,
     STATUS_FILE_IS_A_DIRECTORY,
     STATUS_INFO_LENGTH_MISMATCH,
@@ -27,6 +28,7 @@ from qiling.os.windows.const import (
     STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER,
     STATUS_NOT_A_DIRECTORY,
+    STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_NAME_COLLISION,
     STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_OBJECT_PATH_NOT_FOUND,
@@ -76,6 +78,12 @@ FILE_USE_FILE_POINTER_POSITION  = -2
 FILE_BASIC_INFORMATION    = 4
 FILE_STANDARD_INFORMATION = 5
 FILE_POSITION_INFORMATION = 14
+
+# file system control codes
+FSCTL_GET_OBJECT_ID = 0x0009009c
+
+# the size of FILE_OBJECTID_BUFFER
+OBJECT_ID_BUFFER_SIZE = 64
 
 FILE_ATTRIBUTE_DIRECTORY = 0x10
 FILE_ATTRIBUTE_NORMAL    = 0x80
@@ -377,9 +385,45 @@ def nt_query_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
     return set_io_status(ql, iosb, STATUS_SUCCESS, len(data))
 
 
+def nt_fs_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtFsControlFile(HANDLE File, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock,
+    ULONG FsControlCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength)
+
+    Only FSCTL_GET_OBJECT_ID is answered; any other code is reported as not implemented.
+    """
+
+    iosb, code, output, output_length = args[4], args[5] & 0xffffffff, args[8], args[9] & 0xffffffff
+
+    handle = _file_of(ql, args[0])
+
+    if handle is None:
+        return set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
+
+    file = handle.obj
+
+    if not isinstance(file, NtFile):
+        return set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
+
+    if code != FSCTL_GET_OBJECT_ID:
+        ql.log.warning(f'file system control {code:#x} is not implemented')
+
+        return set_io_status(ql, iosb, STATUS_NOT_IMPLEMENTED)
+
+    if output_length < OBJECT_ID_BUFFER_SIZE:
+        return set_io_status(ql, iosb, STATUS_BUFFER_TOO_SMALL)
+
+    # the object id of a file is made of what identifies it on the host: its inode and its device
+    stat = os.stat(file.host_path)
+
+    ql.mem.write(output, struct.pack('<QQ', stat.st_ino, stat.st_dev).ljust(OBJECT_ID_BUFFER_SIZE, b'\x00'))
+
+    return set_io_status(ql, iosb, STATUS_SUCCESS, OBJECT_ID_BUFFER_SIZE)
+
+
 def register(backend: PythonBackend) -> None:
     backend.register('NtCreateFile')(nt_create_file)
     backend.register('NtOpenFile')(nt_open_file)
     backend.register('NtReadFile')(nt_read_file)
     backend.register('NtWriteFile')(nt_write_file)
     backend.register('NtQueryInformationFile')(nt_query_information_file)
+    backend.register('NtFsControlFile')(nt_fs_control_file)

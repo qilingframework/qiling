@@ -143,18 +143,18 @@ def query_information_token(ql: Qiling, args: NtSyscallArgs) -> int:
     return STATUS_SUCCESS
 
 
-def _image_information(ql: Qiling) -> Optional[bytes]:
-    """SECTION_IMAGE_INFORMATION of the executable of the process"""
+def image_information(path: str, base: Optional[int] = None) -> bytes:
+    """SECTION_IMAGE_INFORMATION of a PE file; the entry point is that of `base`, by default the preferred one"""
 
-    if ql.code:
-        return None
-
-    pe = pefile.PE(ql.loader.path, fast_load=True)
+    pe = pefile.PE(path, fast_load=True)
     optional = pe.OPTIONAL_HEADER
+
+    if base is None:
+        base = optional.ImageBase
 
     return struct.pack(
         '<QI4xQQIHHHHHHHBBIII',
-        ql.loader.pe_image_address + optional.AddressOfEntryPoint,
+        base + optional.AddressOfEntryPoint,
         0,
         optional.SizeOfStackReserve,
         optional.SizeOfStackCommit,
@@ -169,7 +169,7 @@ def _image_information(ql: Qiling) -> Optional[bytes]:
         int(optional.SizeOfCode != 0),
         0,
         optional.LoaderFlags,
-        os.path.getsize(ql.loader.path),
+        os.path.getsize(path),
         optional.CheckSum
     )
 
@@ -183,10 +183,11 @@ def query_information_process(ql: Qiling, args: NtSyscallArgs) -> int:
     info_class, buffer, length, return_length = args[1] & 0xffffffff, args[2], args[3] & 0xffffffff, args[4]
 
     if info_class == PROCESS_IMAGE_INFORMATION:
-        data = _image_information(ql)
-
-        if data is None:
+        # a shellcode has no image
+        if ql.code:
             return STATUS_NOT_IMPLEMENTED
+
+        data = image_information(ql.loader.path, ql.loader.pe_image_address)
 
     elif info_class == PROCESS_DEBUG_PORT:
         # no debugger is attached

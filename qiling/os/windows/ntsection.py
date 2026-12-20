@@ -14,6 +14,7 @@ is mapped (it never writes back and does not see later changes), and only x64 im
 """
 
 import os
+import struct
 
 from typing import Optional
 
@@ -30,8 +31,10 @@ from qiling.os.windows.const import (
     PAGE_READWRITE,
     STATUS_CONFLICTING_ADDRESSES,
     STATUS_IMAGE_NOT_AT_BASE,
+    STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_IMAGE_FORMAT,
+    STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER,
     STATUS_INVALID_VIEW_SIZE,
     STATUS_MAPPED_ALIGNMENT,
@@ -40,6 +43,7 @@ from qiling.os.windows.const import (
 )
 from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntfile import NtFile
+from qiling.os.windows.ntinfo import image_information
 from qiling.os.windows.nthandles import NtCloseable, is_current_process, lookup_handle
 from qiling.os.windows.ntmemory import ALLOCATION_GRANULARITY, PAGE_SIZE, memory_of
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
@@ -47,6 +51,10 @@ from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 # section allocation attributes
 SEC_COMMIT = 0x08000000
 SEC_IMAGE  = 0x01000000
+
+# SECTION_INFORMATION_CLASS
+SECTION_BASIC_INFORMATION = 0
+SECTION_IMAGE_INFORMATION = 1
 
 IMAGE_FILE_MACHINE_AMD64     = 0x8664
 IMAGE_FILE_RELOCS_STRIPPED   = 0x0001
@@ -260,7 +268,47 @@ def nt_unmap_view_of_section(ql: Qiling, args: NtSyscallArgs) -> int:
     return status
 
 
+def nt_query_section(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQuerySection(HANDLE Section, SECTION_INFORMATION_CLASS Class, PVOID Information, SIZE_T Length, PSIZE_T ReturnLength)"""
+
+    handle = lookup_handle(ql, args[0])
+
+    if handle is None:
+        return STATUS_INVALID_HANDLE
+
+    section = handle.obj
+
+    if not isinstance(section, NtSection):
+        return STATUS_OBJECT_TYPE_MISMATCH
+
+    info_class, buffer, length, return_length = args[1] & 0xffffffff, args[2], args[3], args[4]
+
+    if info_class == SECTION_BASIC_INFORMATION:
+        # SECTION_BASIC_INFORMATION: base address (a section has none), attributes and size
+        data = struct.pack('<QI4xQ', 0, SEC_IMAGE if section.image else SEC_COMMIT, section.size)
+
+    elif info_class == SECTION_IMAGE_INFORMATION:
+        if not section.image:
+            return STATUS_INVALID_PARAMETER
+
+        data = image_information(section.host_path)
+
+    else:
+        return STATUS_INVALID_INFO_CLASS
+
+    if return_length:
+        ql.mem.write_ptr(return_length, len(data), 8)
+
+    if length < len(data):
+        return STATUS_INFO_LENGTH_MISMATCH
+
+    ql.mem.write(buffer, data)
+
+    return STATUS_SUCCESS
+
+
 def register(backend: PythonBackend) -> None:
     backend.register('NtCreateSection')(nt_create_section)
     backend.register('NtMapViewOfSection')(nt_map_view_of_section)
     backend.register('NtUnmapViewOfSection')(nt_unmap_view_of_section)
+    backend.register('NtQuerySection')(nt_query_section)
