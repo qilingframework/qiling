@@ -27,6 +27,7 @@ to loaders; UEFI and DOS have separate owners.
 | [nthandles.py](../../qiling/os/windows/nthandles.py): `register` | NT handle syscalls (`NtClose`, `NtDuplicateObject`, `NtQueryObject`) over `ql.os.handle_manager`; current process only |
 | [ntmemory.py](../../qiling/os/windows/ntmemory.py): `NtVirtualMemory`, `memory_of` | NT virtual memory: reserve/commit/decommit/release with per-page protection over `ql.mem`; also keeps the views of sections (`map_view`) |
 | [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile` over the rootfs (synchronous only) |
+| [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
 | [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`: PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
@@ -84,6 +85,12 @@ implementation. No universal Windows fixture compiler version is declared.
   containment, case-insensitive); only `\\??\\`/`\\DosDevices\\` names and
   directory-relative opens are supported, and standard stream handles are not
   readable or writable through them yet.
+- NT registry syscalls support the `\\Registry\\Machine` and
+  `\\Registry\\User\\<sid>` trees (every sid is the current user). Names are
+  case-insensitive; keys created and values set go to the `RegConf` overlay and
+  are saved at the end of the run, binary values as hex text since json cannot
+  hold bytes. Keys of the hive files cannot be deleted (`STATUS_ACCESS_DENIED`).
+  `RegistryManager` gained `key_exists`, `subkey_names` and `values` for this.
 - Wine mode (`[WINE] enabled = true` in the profile, off by default;
   needs the DLL overlay below) maps only Wine's `ntdll` natively
   (`load_dll(..., native=True)`: exports are not intercepted, imports are not

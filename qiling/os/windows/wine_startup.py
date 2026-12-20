@@ -20,7 +20,7 @@ from typing import Callable, Mapping, Optional, Union
 
 from qiling import Qiling
 from qiling.os.const import POINTER
-from qiling.os.windows import ntfile, nthandles, ntmemory, ntsection
+from qiling.os.windows import ntfile, nthandles, ntmemory, ntregistry, ntsection
 from qiling.os.windows.const import MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_SUCCESS
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
 
@@ -222,6 +222,7 @@ class WineStartup:
         ntmemory.register(self.backend)
         ntfile.register(self.backend)
         ntsection.register(self.backend)
+        ntregistry.register(self.backend)
 
         ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
 
