@@ -85,6 +85,35 @@ class NtSyscallTest(unittest.TestCase):
 
         self.assertEqual(self.syscall(NTCLOSE, 0x1234), STATUS_INVALID_HANDLE)
 
+    def test_handler_that_returns_none_keeps_the_registers_it_set(self):
+        @self.backend.register('NtClose')
+        def handler(ql, args):
+            # a syscall that does not return to its caller, such as NtContinue, sets every register
+            ql.arch.regs.rax = 0x1122334455667788
+
+        self.assertEqual(self.syscall(NTCLOSE), 0x1122334455667788)
+
+    def test_rip_set_by_a_handler_is_compensated_for_the_syscall_instruction(self):
+        # unicorn moves rip past the 2 byte syscall instruction once the hook returns, so a handler
+        # that continues somewhere else has to be pulled back by that much to land where it asked
+        @self.backend.register('NtClose')
+        def handler(ql, args):
+            ql.arch.regs.rip = 0x401000
+
+        self.syscall(NTCLOSE)
+
+        self.assertEqual(self.ql.arch.regs.rip, 0x401000 - 2)
+
+    def test_rip_is_left_alone_when_a_handler_does_not_move_it(self):
+        @self.backend.register('NtClose')
+        def handler(ql, args):
+            return STATUS_SUCCESS
+
+        self.ql.arch.regs.rip = 0x402000
+        self.syscall(NTCLOSE)
+
+        self.assertEqual(self.ql.arch.regs.rip, 0x402000)
+
     def test_handler_receives_the_emulator(self):
         received = []
 

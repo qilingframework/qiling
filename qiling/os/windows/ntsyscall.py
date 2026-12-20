@@ -22,10 +22,13 @@ from qiling.os.windows.const import STATUS_NOT_IMPLEMENTED
 # the first four arguments are passed in these registers (the syscall instruction clobbers rcx)
 ARG_REGS = ('r10', 'rdx', 'r8', 'r9')
 
+# length of the syscall instruction: unicorn moves rip past it once the hook returns
+SYSCALL_INSN_SIZE = 2
+
 # stack arguments follow the return address and the 32 bytes of shadow space
 STACK_ARGS_OFFSET = 0x28
 
-NtSyscallHandler = Callable[[Qiling, 'NtSyscallArgs'], int]
+NtSyscallHandler = Callable[[Qiling, 'NtSyscallArgs'], Optional[int]]
 
 
 class NtSyscallTable:
@@ -64,8 +67,9 @@ class NtSyscallArgs:
 
 
 class NtSyscallBackend(Protocol):
-    def dispatch(self, ql: Qiling, number: int, name: Optional[str], args: NtSyscallArgs) -> int:
-        """Handle a syscall and return its NTSTATUS."""
+    def dispatch(self, ql: Qiling, number: int, name: Optional[str], args: NtSyscallArgs) -> Optional[int]:
+        """Handle a syscall and return its NTSTATUS, or None if the registers were set in full
+        (a syscall that does not return to its caller, like NtContinue)."""
 
 
 class PythonBackend:
@@ -82,7 +86,7 @@ class PythonBackend:
 
         return decorator
 
-    def dispatch(self, ql: Qiling, number: int, name: Optional[str], args: NtSyscallArgs) -> int:
+    def dispatch(self, ql: Qiling, number: int, name: Optional[str], args: NtSyscallArgs) -> Optional[int]:
         handler = self._handlers.get(name) if name is not None else None
 
         if handler is None:
@@ -104,6 +108,14 @@ class NtSyscallDispatcher:
         number = ql.arch.regs.eax
         name = self.table.name(number)
 
+        rip = ql.arch.regs.rip
+
         status = self.backend.dispatch(ql, number, name, NtSyscallArgs(ql))
 
-        ql.arch.regs.rax = status & 0xffffffff
+        # a handler that continues somewhere else sets rip to where it wants to be; make up for
+        # unicorn skipping the syscall instruction afterwards
+        if ql.arch.regs.rip != rip:
+            ql.arch.regs.rip -= SYSCALL_INSN_SIZE
+
+        if status is not None:
+            ql.arch.regs.rax = status & 0xffffffff
