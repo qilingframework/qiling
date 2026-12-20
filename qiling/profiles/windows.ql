@@ -26,6 +26,11 @@ ram_size = 0xa00000
 load_address = 0x1000000
 entry_point = 0x1000000
 
+[WINE]
+# experimental: map wine's ntdll natively and let it load the other dlls, instead of emulating
+# them. requires wine's dlls in the rootfs, see examples/scripts/winecollector.py
+enabled = false
+
 [KERNEL]
 pid = 1996
 parent_pid = 0

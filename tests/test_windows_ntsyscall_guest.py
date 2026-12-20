@@ -15,6 +15,7 @@ from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
 from qiling.exception import QlErrorArch, QlErrorBase
 from qiling.os.windows.const import STATUS_INVALID_HANDLE
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallTable
+from qiling.os.windows.wine_startup import nt_continue
 
 NTCLOSE = 0x16
 
@@ -75,6 +76,48 @@ class NtSyscallGuestTest(unittest.TestCase):
 
         with self.assertRaises(QlErrorBase):
             self.ql.os.enable_nt_syscalls(NtSyscallTable({}))
+
+
+class NtContinueGuestTest(unittest.TestCase):
+    ROOTFS = "../examples/rootfs/x8664_windows"
+
+    NTCONTINUE = 0x43
+
+    def test_nt_continue_resumes_at_the_context_rip(self):
+        probe = Qiling(code=b'\x90', rootfs=self.ROOTFS, archtype=QL_ARCH.X8664, ostype=QL_OS.WINDOWS, verbose=QL_VERBOSE.OFF)
+        entry = probe.loader.entry_point
+        context = entry + 0x800
+
+        # the instruction after the syscall must be skipped: the context continues at 'target'
+        asm = f'''
+            mov r10, {context:#x}
+            mov eax, {self.NTCONTINUE:#x}
+            syscall
+            mov rbx, 0xbad
+        target:
+            mov rcx, 0x600d
+        '''
+
+        encoding, _ = Ks(KS_ARCH_X86, KS_MODE_64).asm(asm, entry)
+        target = entry + len(bytes(Ks(KS_ARCH_X86, KS_MODE_64).asm(asm.split('target:')[0], entry)[0]))
+
+        ql = Qiling(code=bytes(encoding), rootfs=self.ROOTFS, archtype=QL_ARCH.X8664, ostype=QL_OS.WINDOWS, verbose=QL_VERBOSE.OFF)
+
+        dispatcher = ql.os.enable_nt_syscalls(NtSyscallTable({self.NTCONTINUE: 'NtContinue'}))
+        dispatcher.backend.register('NtContinue')(nt_continue)
+
+        # a CONTEXT with rbx = 0x1234, rsp as it is now and rip at 'target'
+        data = bytearray(0x4d0)
+        data[0x44:0x48] = (0x246).to_bytes(4, 'little')
+        data[0x90:0x98] = (0x1234).to_bytes(8, 'little')
+        data[0x98:0xa0] = ql.arch.regs.rsp.to_bytes(8, 'little')
+        data[0xf8:0x100] = target.to_bytes(8, 'little')
+        ql.mem.write(context, bytes(data))
+
+        ql.run()
+
+        self.assertEqual(ql.arch.regs.rbx, 0x1234)
+        self.assertEqual(ql.arch.regs.rcx, 0x600d)
 
 
 class NtSyscallX86Test(unittest.TestCase):

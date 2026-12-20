@@ -24,6 +24,7 @@ to loaders; UEFI and DOS have separate owners.
 | [fncc.py](../../qiling/os/windows/fncc.py): `winsdkapi` | API prototype/CC decorator and ENTER/EXIT hooks |
 | [dlls/](../../qiling/os/windows/dlls/), [api.py](../../qiling/os/windows/api.py) | DLL hook implementations and exported namespace |
 | [handle.py](../../qiling/os/windows/handle.py): `HandleManager`; [registry.py](../../qiling/os/windows/registry.py): `RegistryManager` | Guest object IDs and hive/overlay state |
+| [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
 | [thread.py](../../qiling/os/windows/thread.py), [fiber.py](../../qiling/os/windows/fiber.py), [structs.py](../../qiling/os/windows/structs.py), [wdk_const.py](../../qiling/os/windows/wdk_const.py) | Scheduling, guest layouts and driver constants |
@@ -62,6 +63,17 @@ implementation. No universal Windows fixture compiler version is declared.
   x64 `syscall` instruction (x86 guests are rejected, double enabling raises)
   and returns the dispatcher; without that call nothing is intercepted and
   existing API emulation is unchanged.
+- Wine mode (`[WINE] enabled = true` in the profile, off by default;
+  needs the DLL overlay below) maps only Wine's `ntdll` natively
+  (`load_dll(..., native=True)`: exports are not intercepted, imports are not
+  resolved, no `DllMain`) and starts the process in `LdrInitializeThunk` through
+  `WineStartup`. Wine's ntdll then loads every other DLL itself with syscalls,
+  so a backend (not yet written) must map PE images. Syscalls are traced in
+  `WineStartup.trace`; without a handler the first one stops the run and is kept
+  in `WineStartup.blocker`. As of the Wine 10.0 overlay, init gets through heap
+  creation and process-parameter parsing and stops at `NtOpenFile`. x64 only.
+  `NtSyscallDispatcher` compensates `rip` for unicorn skipping the 2-byte
+  `syscall` after the hook, so a handler may set `rip` as it means it.
 - Process PEB/TEB, segment bases and thread contexts couple this module to
   PE initialization and architecture utilities. Base OS save/restore does
   not capture the entire Windows environment.
@@ -102,7 +114,10 @@ holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--expect
 the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
 shared fixture checkout, so the overlay stays out of git. `--expect` pins the
 build; the shipped manifest matches Debian trixie `libwine` 10.0~repack-6.
-Test: `python -m unittest test_winecollector` from `tests/`.
+Tests: `python -m unittest test_winecollector` from `tests/`; the Wine-mode
+tests in `test_wine_startup.py` need `QL_WINE_ROOTFS` set to a rootfs copy with
+the overlay and skip otherwise. Run tests from `tests/` with `PYTHONPATH=..`, or
+an installed `qiling` shadows the checkout.
 
 ## Known Gaps
 
