@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+#
+# Cross Platform and Multi Architecture Advanced Binary Emulation Framework
+#
+
+import os
+import struct
+import sys
+import unittest
+
+sys.path.append("..")
+
+import pefile
+
+from qiling import Qiling
+from qiling.const import QL_VERBOSE
+from qiling.os.windows.const import (
+    STATUS_BUFFER_TOO_SMALL,
+    STATUS_INFO_LENGTH_MISMATCH,
+    STATUS_INVALID_HANDLE,
+    STATUS_INVALID_INFO_CLASS,
+    STATUS_NOT_IMPLEMENTED,
+    STATUS_OBJECT_TYPE_MISMATCH,
+    STATUS_SUCCESS
+)
+from qiling.os.windows.handle import Handle, HandleManager
+from qiling.os.windows.ntfile import NtFile
+from qiling.os.windows.ntinfo import (
+    FILE_DEVICE_DISK,
+    FILE_DEVICE_IS_MOUNTED,
+    FILE_FS_DEVICE_INFORMATION,
+    PROCESS_DEBUG_PORT,
+    PROCESS_EXECUTE_FLAGS,
+    PROCESS_IMAGE_INFORMATION,
+    SYSTEM_WINE_VERSION_INFORMATION,
+    TOKEN_ELEVATION,
+    TOKEN_ELEVATION_TYPE,
+    TOKEN_USER,
+    register
+)
+from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
+
+NTQUERYVOLUME    = 0x60
+NTQUERYSYSTEM    = 0x36
+NTQUERYTOKEN     = 0x21
+NTQUERYPROCESS   = 0x19
+NTSETPROCESS     = 0x1c
+
+TABLE = {
+    NTQUERYVOLUME  : 'NtQueryVolumeInformationFile',
+    NTQUERYSYSTEM  : 'NtQuerySystemInformation',
+    NTQUERYTOKEN   : 'NtQueryInformationToken',
+    NTQUERYPROCESS : 'NtQueryInformationProcess',
+    NTSETPROCESS   : 'NtSetInformationProcess'
+}
+
+CURRENT_PROCESS = 0xffffffffffffffff
+PSEUDO_TOKENS = (0xfffffffffffffffc, 0xfffffffffffffffb, 0xfffffffffffffffa)    # process, thread, effective
+
+
+class NtInfoTest(unittest.TestCase):
+    ROOTFS = "../examples/rootfs/x8664_windows"
+    IMAGE = os.path.join(ROOTFS, 'bin', 'x8664_hello.exe')
+
+    STACK_AT = 0x7ffffffde800     # inside the stack the loader sets up
+    SCRATCH = 0x7ffffffdf000
+
+    IOSB   = SCRATCH
+    RESULT = SCRATCH + 0x10
+    OUT    = SCRATCH + 0x100
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ql = Qiling([cls.IMAGE], cls.ROOTFS, verbose=QL_VERBOSE.OFF)
+
+    def setUp(self) -> None:
+        self.ql.os.handle_manager = HandleManager()
+        self.manager = self.ql.os.handle_manager
+
+        backend = PythonBackend()
+        register(backend)
+        self.dispatcher = NtSyscallDispatcher(NtSyscallTable(TABLE), backend)
+
+        self.ql.mem.write(self.SCRATCH, b'\xcc' * 0x400)
+
+    def syscall(self, number: int, *args: int, stack: tuple[int, ...] = ()) -> int:
+        regs = self.ql.arch.regs
+        regs.eax = number
+
+        for name, value in zip(('r10', 'rdx', 'r8', 'r9'), args):
+            regs.write(name, value)
+
+        regs.rsp = self.STACK_AT
+
+        for i, value in enumerate(stack):
+            self.ql.mem.write_ptr(self.STACK_AT + 0x28 + i * 8, value)
+
+        self.dispatcher(self.ql)
+
+        return regs.eax
+
+    def result_length(self) -> int:
+        return self.ql.mem.read_ptr(self.RESULT, 4)
+
+    # NtQueryVolumeInformationFile
+
+    def file_handle(self, directory: bool = False) -> int:
+        path = os.path.dirname(self.IMAGE) if directory else self.IMAGE
+        handle = Handle(obj=NtFile(path, path, True, False, directory, None if directory else open(path, 'rb')))
+        self.manager.append(handle)
+        self.addCleanup(handle.obj.close)
+
+        return handle.id
+
+    def query_volume(self, handle: int, info_class: int = FILE_FS_DEVICE_INFORMATION, length: int = 8) -> int:
+        return self.syscall(NTQUERYVOLUME, handle, self.IOSB, self.OUT, length, stack=(info_class,))
+
+    def test_volume_device_information_of_files_and_directories(self):
+        for directory in (False, True):
+            with self.subTest(directory=directory):
+                self.assertEqual(self.query_volume(self.file_handle(directory)), STATUS_SUCCESS)
+
+                device_type, characteristics = struct.unpack('<II', bytes(self.ql.mem.read(self.OUT, 8)))
+
+                self.assertEqual(device_type, FILE_DEVICE_DISK)
+                self.assertTrue(characteristics & FILE_DEVICE_IS_MOUNTED)
+                self.assertEqual(struct.unpack('<QQ', bytes(self.ql.mem.read(self.IOSB, 16))), (STATUS_SUCCESS, 8))
+
+    def test_volume_information_rejects_bad_requests(self):
+        handle = self.file_handle()
+        plain = Handle(obj='not a file')
+        self.manager.append(plain)
+
+        self.assertEqual(self.query_volume(handle, length=4), STATUS_INFO_LENGTH_MISMATCH)
+        self.assertEqual(self.query_volume(0x1234), STATUS_INVALID_HANDLE)
+        self.assertEqual(self.query_volume(plain.id), STATUS_OBJECT_TYPE_MISMATCH)
+
+        # a class that exists but is not answered, and one that does not exist
+        self.assertEqual(self.query_volume(handle, info_class=5), STATUS_NOT_IMPLEMENTED)
+        self.assertEqual(self.query_volume(handle, info_class=0x7f), STATUS_INVALID_INFO_CLASS)
+
+    # NtQuerySystemInformation
+
+    def test_the_wine_only_system_information_class_is_unknown_to_the_system(self):
+        status = self.syscall(NTQUERYSYSTEM, SYSTEM_WINE_VERSION_INFORMATION, self.OUT, 0x100, self.RESULT)
+
+        self.assertEqual(status, STATUS_INVALID_INFO_CLASS)
+
+    # NtQueryInformationToken
+
+    def query_token(self, handle: int, info_class: int, length: int = 0x100) -> int:
+        return self.syscall(NTQUERYTOKEN, handle, info_class, self.OUT, length, stack=(self.RESULT,))
+
+    def test_token_user_is_the_sid_of_the_current_user(self):
+        sid_text = self.ql.os.profile.get('USER', 'sid')
+        numbers = [int(part) for part in sid_text.split('-')[1:]]
+        revision, authority, subauthorities = numbers[0], numbers[1], numbers[2:]
+
+        expected = struct.pack('>BB', revision, len(subauthorities)) + authority.to_bytes(6, 'big') + b''.join(struct.pack('<I', n) for n in subauthorities)
+
+        for token in PSEUDO_TOKENS:
+            with self.subTest(token=hex(token)):
+                self.assertEqual(self.query_token(token, TOKEN_USER), STATUS_SUCCESS)
+
+                sid_pointer, attributes = struct.unpack('<QI', bytes(self.ql.mem.read(self.OUT, 12)))
+
+                self.assertEqual(sid_pointer, self.OUT + 16)
+                self.assertEqual(bytes(self.ql.mem.read(sid_pointer, len(expected))), expected)
+                self.assertEqual(self.result_length(), 16 + len(expected))
+
+    def test_token_elevation_describes_an_elevated_user(self):
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[2], TOKEN_ELEVATION_TYPE), STATUS_SUCCESS)
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT, 4), 2)      # TokenElevationTypeFull
+
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[2], TOKEN_ELEVATION), STATUS_SUCCESS)
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT, 4), 1)
+
+    def test_token_information_rejects_bad_requests(self):
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_USER, length=8), STATUS_BUFFER_TOO_SMALL)
+        self.assertGreater(self.result_length(), 8)
+
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], 0x7f), STATUS_INVALID_INFO_CLASS)
+        self.assertEqual(self.query_token(0x1234, TOKEN_USER), STATUS_INVALID_HANDLE)
+
+    # NtQueryInformationProcess and NtSetInformationProcess
+
+    def query_process(self, info_class: int, length: int = 0x100, process: int = CURRENT_PROCESS) -> int:
+        return self.syscall(NTQUERYPROCESS, process, info_class, self.OUT, length, stack=(self.RESULT,))
+
+    def test_image_information_comes_from_the_executable(self):
+        pe = pefile.PE(self.IMAGE, fast_load=True)
+        optional = pe.OPTIONAL_HEADER
+
+        self.assertEqual(self.query_process(PROCESS_IMAGE_INFORMATION, length=0x40), STATUS_SUCCESS)
+        self.assertEqual(self.result_length(), 0x40)
+
+        (transfer, zero_bits, max_stack, committed_stack, subsystem, minor_subsystem, major_subsystem, major_os, minor_os,
+         characteristics, dll_characteristics, machine, contains_code, flags, loader_flags, file_size, checksum) = struct.unpack(
+            '<QI4xQQIHHHHHHHBBIII', bytes(self.ql.mem.read(self.OUT, 0x40)))
+
+        self.assertEqual(transfer, self.ql.loader.pe_image_address + optional.AddressOfEntryPoint)
+        self.assertEqual((max_stack, committed_stack), (optional.SizeOfStackReserve, optional.SizeOfStackCommit))
+        self.assertEqual((subsystem, major_subsystem, minor_subsystem), (optional.Subsystem, optional.MajorSubsystemVersion, optional.MinorSubsystemVersion))
+        self.assertEqual((major_os, minor_os), (optional.MajorOperatingSystemVersion, optional.MinorOperatingSystemVersion))
+        self.assertEqual((characteristics, dll_characteristics, machine), (pe.FILE_HEADER.Characteristics, optional.DllCharacteristics, pe.FILE_HEADER.Machine))
+        self.assertEqual((file_size, checksum, loader_flags), (os.path.getsize(self.IMAGE), optional.CheckSum, optional.LoaderFlags))
+        self.assertTrue(contains_code)
+
+    def test_the_process_is_not_being_debugged(self):
+        self.assertEqual(self.query_process(PROCESS_DEBUG_PORT, length=8), STATUS_SUCCESS)
+
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT, 8), 0)
+
+    def test_execute_flags_are_kept(self):
+        self.ql.mem.write_ptr(self.OUT, 0x2a, 4)
+
+        self.assertEqual(self.syscall(NTSETPROCESS, CURRENT_PROCESS, PROCESS_EXECUTE_FLAGS, self.OUT, 4), STATUS_SUCCESS)
+
+        self.ql.mem.write_ptr(self.OUT, 0, 4)
+        self.assertEqual(self.query_process(PROCESS_EXECUTE_FLAGS, length=4), STATUS_SUCCESS)
+
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT, 4), 0x2a)
+
+    def test_process_information_rejects_bad_requests(self):
+        self.assertEqual(self.query_process(PROCESS_IMAGE_INFORMATION, length=0x10), STATUS_INFO_LENGTH_MISMATCH)
+        self.assertEqual(self.query_process(PROCESS_DEBUG_PORT, process=0x4321), STATUS_INVALID_HANDLE)
+        self.assertEqual(self.query_process(0x7f), STATUS_INVALID_INFO_CLASS)
+
+        self.assertEqual(self.syscall(NTSETPROCESS, CURRENT_PROCESS, PROCESS_EXECUTE_FLAGS, self.OUT, 2), STATUS_INFO_LENGTH_MISMATCH)
+        self.assertEqual(self.syscall(NTSETPROCESS, 0x4321, PROCESS_EXECUTE_FLAGS, self.OUT, 4), STATUS_INVALID_HANDLE)
+        self.assertEqual(self.syscall(NTSETPROCESS, CURRENT_PROCESS, 0x7f, self.OUT, 4), STATUS_INVALID_INFO_CLASS)
+
+
+if __name__ == "__main__":
+    unittest.main()

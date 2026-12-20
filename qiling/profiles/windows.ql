@@ -55,6 +55,7 @@ csrss.exe = 1239
 
 [USER]
 username = Qiling
+sid = S-1-5-21-1844237615-4156203213-2253684033-1001
 language = 1093
 
 [PATH]

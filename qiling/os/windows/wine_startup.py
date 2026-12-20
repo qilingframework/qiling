@@ -20,7 +20,7 @@ from typing import Callable, Mapping, Optional, Union
 
 from qiling import Qiling
 from qiling.os.const import POINTER
-from qiling.os.windows import ntfile, nthandles, ntmemory, ntregistry, ntsection
+from qiling.os.windows import ntfile, nthandles, ntinfo, ntmemory, ntregistry, ntsection
 from qiling.os.windows.const import MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_SUCCESS
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
 
@@ -159,6 +159,16 @@ PARAMS_RUNTIME_INFO = 0xe0
 PARAMS_ENVIRONMENT_SIZE = 0x3f0
 
 
+# offsets in the x64 TEB of what Wine's unix side initializes, see winternl.h
+TEB_CLIENT_ID = 0x40
+TEB_ACTIVATION_CONTEXT_STACK = 0x290
+TEB_ACTIVATION_CONTEXT_STACK_POINTER = 0x2c8
+TEB_REAL_CLIENT_ID = 0x7d8
+TEB_STATIC_UNICODE_STRING = 0x1258
+TEB_STATIC_UNICODE_BUFFER = 0x1268
+STATIC_UNICODE_BUFFER_SIZE = 261 * 2
+
+
 class WineStartup:
     """Start a process through Wine's ntdll, playing the role of Wine's unix half.
 
@@ -180,11 +190,39 @@ class WineStartup:
         self.trace: list[tuple[int, Optional[str]]] = []
         self.blocker: Optional[tuple[int, Optional[str]]] = None
 
+    def init_teb(self) -> None:
+        """Set the TEB fields that ntdll expects its unix half to have initialized"""
+
+        mem = self.ql.mem
+        teb = self.loader.TEB.TebAddress
+
+        # the stack of activation contexts is part of the TEB, and starts without frames
+        stack = teb + TEB_ACTIVATION_CONTEXT_STACK
+        frame_cache = stack + 8
+
+        mem.write_ptr(teb + TEB_ACTIVATION_CONTEXT_STACK_POINTER, stack, 8)
+        mem.write_ptr(frame_cache, frame_cache, 8)
+        mem.write_ptr(frame_cache + 8, frame_cache, 8)
+
+        # a string with room for its text, for the routines that need a place to put one
+        buffer = teb + TEB_STATIC_UNICODE_BUFFER
+
+        mem.write(teb + TEB_STATIC_UNICODE_STRING, struct.pack('<HHIQ', 0, STATIC_UNICODE_BUFFER_SIZE, 0, buffer))
+
+        # the process and the thread, in the same terms as the api emulation answers
+        process = self.ql.os.profile.getint('KERNEL', 'pid')
+        thread = self.ql.os.thread_manager.cur_thread.id
+
+        for offset in (TEB_CLIENT_ID, TEB_REAL_CLIENT_ID):
+            mem.write(teb + offset, struct.pack('<QQ', process, thread))
+
     def prepare(self) -> int:
         """Set everything up and return the address to start emulating from."""
 
         ql = self.ql
         ntdll = self.loader.import_address_table['ntdll.dll']
+
+        self.init_teb()
 
         exe_entry = self.loader.entry_point
 
@@ -223,6 +261,7 @@ class WineStartup:
         ntfile.register(self.backend)
         ntsection.register(self.backend)
         ntregistry.register(self.backend)
+        ntinfo.register(self.backend)
 
         ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
 

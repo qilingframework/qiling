@@ -111,7 +111,7 @@ def _filetime(seconds: float) -> int:
     return int((seconds + FILETIME_UNIX_EPOCH_SECONDS) * 10_000_000)
 
 
-def _set_io_status(ql: Qiling, iosb: int, status: int, information: int = 0) -> int:
+def set_io_status(ql: Qiling, iosb: int, status: int, information: int = 0) -> int:
     # IO_STATUS_BLOCK: the status, padded to a pointer, and the information
     if iosb:
         ql.mem.write(iosb, struct.pack('<QQ', status, information))
@@ -193,37 +193,37 @@ def _open(ql: Qiling, handle_ptr: int, access: int, attributes: int, iosb: int, 
     status, dos_path = _resolve(ql, attributes)
 
     if status != STATUS_SUCCESS:
-        return _set_io_status(ql, iosb, status)
+        return set_io_status(ql, iosb, status)
 
     found = _find_host_path(ql, dos_path)
 
     if found is None:
-        return _set_io_status(ql, iosb, STATUS_OBJECT_PATH_NOT_FOUND)
+        return set_io_status(ql, iosb, STATUS_OBJECT_PATH_NOT_FOUND)
 
     host, exists, parent_exists = found
 
     if not parent_exists:
-        return _set_io_status(ql, iosb, STATUS_OBJECT_PATH_NOT_FOUND)
+        return set_io_status(ql, iosb, STATUS_OBJECT_PATH_NOT_FOUND)
 
     is_directory = exists and os.path.isdir(host)
 
     if exists and options & FILE_DIRECTORY_FILE and not is_directory:
-        return _set_io_status(ql, iosb, STATUS_NOT_A_DIRECTORY)
+        return set_io_status(ql, iosb, STATUS_NOT_A_DIRECTORY)
 
     if is_directory and options & FILE_NON_DIRECTORY_FILE:
-        return _set_io_status(ql, iosb, STATUS_FILE_IS_A_DIRECTORY)
+        return set_io_status(ql, iosb, STATUS_FILE_IS_A_DIRECTORY)
 
     creates = disposition in (FILE_SUPERSEDE, FILE_CREATE, FILE_OPEN_IF, FILE_OVERWRITE_IF)
     truncates = disposition in (FILE_SUPERSEDE, FILE_OVERWRITE, FILE_OVERWRITE_IF)
 
     if disposition not in (FILE_SUPERSEDE, FILE_OPEN, FILE_CREATE, FILE_OPEN_IF, FILE_OVERWRITE, FILE_OVERWRITE_IF):
-        return _set_io_status(ql, iosb, STATUS_INVALID_PARAMETER)
+        return set_io_status(ql, iosb, STATUS_INVALID_PARAMETER)
 
     if exists and disposition == FILE_CREATE:
-        return _set_io_status(ql, iosb, STATUS_OBJECT_NAME_COLLISION)
+        return set_io_status(ql, iosb, STATUS_OBJECT_NAME_COLLISION)
 
     if not exists and not creates:
-        return _set_io_status(ql, iosb, STATUS_OBJECT_NAME_NOT_FOUND)
+        return set_io_status(ql, iosb, STATUS_OBJECT_NAME_NOT_FOUND)
 
     readable = bool(access & READ_ACCESS)
     writable = bool(access & WRITE_ACCESS)
@@ -232,7 +232,7 @@ def _open(ql: Qiling, handle_ptr: int, access: int, attributes: int, iosb: int, 
         information = {FILE_SUPERSEDE: FILE_SUPERSEDED, FILE_OVERWRITE: FILE_OVERWRITTEN, FILE_OVERWRITE_IF: FILE_OVERWRITTEN}.get(disposition, FILE_OPENED)
 
         if truncates and not is_directory and not writable:
-            return _set_io_status(ql, iosb, STATUS_ACCESS_DENIED)
+            return set_io_status(ql, iosb, STATUS_ACCESS_DENIED)
     else:
         information = FILE_CREATED
 
@@ -258,7 +258,7 @@ def _open(ql: Qiling, handle_ptr: int, access: int, attributes: int, iosb: int, 
 
     ql.mem.write_ptr(handle_ptr, handle.id, 8)
 
-    return _set_io_status(ql, iosb, STATUS_SUCCESS, information)
+    return set_io_status(ql, iosb, STATUS_SUCCESS, information)
 
 
 def nt_create_file(ql: Qiling, args: NtSyscallArgs) -> int:
@@ -283,18 +283,18 @@ def _transfer(ql: Qiling, args: NtSyscallArgs, writing: bool) -> int:
     handle = _file_of(ql, args[0])
 
     if handle is None:
-        return _set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
+        return set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
 
     file = handle.obj
 
     if not isinstance(file, NtFile):
-        return _set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
+        return set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
 
     if file.directory:
-        return _set_io_status(ql, iosb, STATUS_INVALID_DEVICE_REQUEST)
+        return set_io_status(ql, iosb, STATUS_INVALID_DEVICE_REQUEST)
 
     if not (file.writable if writing else file.readable):
-        return _set_io_status(ql, iosb, STATUS_ACCESS_DENIED)
+        return set_io_status(ql, iosb, STATUS_ACCESS_DENIED)
 
     if offset_ptr:
         offset = ql.mem.read_ptr(offset_ptr, 8, signed=True)
@@ -304,22 +304,22 @@ def _transfer(ql: Qiling, args: NtSyscallArgs, writing: bool) -> int:
         elif offset == FILE_WRITE_TO_END_OF_FILE and writing:
             file.file.seek(0, os.SEEK_END)
         elif offset != FILE_USE_FILE_POINTER_POSITION:
-            return _set_io_status(ql, iosb, STATUS_INVALID_PARAMETER)
+            return set_io_status(ql, iosb, STATUS_INVALID_PARAMETER)
 
     if writing:
         written = file.file.write(bytes(ql.mem.read(buffer, length)))
         file.file.flush()
 
-        return _set_io_status(ql, iosb, STATUS_SUCCESS, written)
+        return set_io_status(ql, iosb, STATUS_SUCCESS, written)
 
     data = file.file.read(length)
 
     if length and not data:
-        return _set_io_status(ql, iosb, STATUS_END_OF_FILE)
+        return set_io_status(ql, iosb, STATUS_END_OF_FILE)
 
     ql.mem.write(buffer, data)
 
-    return _set_io_status(ql, iosb, STATUS_SUCCESS, len(data))
+    return set_io_status(ql, iosb, STATUS_SUCCESS, len(data))
 
 
 def nt_read_file(ql: Qiling, args: NtSyscallArgs) -> int:
@@ -343,12 +343,12 @@ def nt_query_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
     handle = _file_of(ql, args[0])
 
     if handle is None:
-        return _set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
+        return set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
 
     file = handle.obj
 
     if not isinstance(file, NtFile):
-        return _set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
+        return set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
 
     stat = os.stat(file.host_path)
 
@@ -367,14 +367,14 @@ def nt_query_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
         data = struct.pack('<Q', 0 if file.directory else file.file.tell())
 
     else:
-        return _set_io_status(ql, iosb, STATUS_INVALID_INFO_CLASS)
+        return set_io_status(ql, iosb, STATUS_INVALID_INFO_CLASS)
 
     if length < len(data):
-        return _set_io_status(ql, iosb, STATUS_INFO_LENGTH_MISMATCH)
+        return set_io_status(ql, iosb, STATUS_INFO_LENGTH_MISMATCH)
 
     ql.mem.write(buffer, data)
 
-    return _set_io_status(ql, iosb, STATUS_SUCCESS, len(data))
+    return set_io_status(ql, iosb, STATUS_SUCCESS, len(data))
 
 
 def register(backend: PythonBackend) -> None:

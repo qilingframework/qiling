@@ -4,6 +4,7 @@
 #
 
 import os
+import struct
 import sys
 import unittest
 
@@ -11,11 +12,47 @@ sys.path.append("..")
 
 from qiling import Qiling
 from qiling.const import QL_VERBOSE
+from qiling.os.windows.wine_startup import WineStartup
 
 # a copy of the x8664_windows rootfs with Wine's DLLs overlaid, see examples/scripts/winecollector.py
 WINE_ROOTFS = os.environ.get('QL_WINE_ROOTFS')
 
 WINE_PROFILE = {'WINE': {'enabled': 'true'}}
+
+
+class WineTebTest(unittest.TestCase):
+    """What Wine's unix side puts in the TEB: this needs no Wine dlls"""
+
+    ROOTFS = '../examples/rootfs/x8664_windows'
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ql = Qiling([os.path.join(cls.ROOTFS, 'bin', 'x8664_hello.exe')], cls.ROOTFS, verbose=QL_VERBOSE.OFF)
+
+        WineStartup(cls.ql, cls.ql.loader).init_teb()
+
+        cls.teb = cls.ql.loader.TEB.TebAddress
+
+    def read(self, offset: int, size: int = 8) -> int:
+        return self.ql.mem.read_ptr(self.teb + offset, size)
+
+    def test_the_activation_context_stack_is_set_up(self):
+        # ActivationContextStackPointer points at the stack that is part of the TEB, and its frame cache is an empty list
+        self.assertEqual(self.read(0x2c8), self.teb + 0x290)
+
+        frame_cache = self.teb + 0x290 + 8
+
+        self.assertEqual((self.read(0x290), self.read(0x298), self.read(0x2a0)), (0, frame_cache, frame_cache))
+
+    def test_the_static_unicode_string_uses_the_static_buffer(self):
+        length, maximum, _, buffer = struct.unpack('<HHIQ', bytes(self.ql.mem.read(self.teb + 0x1258, 16)))
+
+        self.assertEqual((length, maximum, buffer), (0, 261 * 2, self.teb + 0x1268))
+
+    def test_the_client_id_names_the_process_and_thread(self):
+        self.assertEqual(self.read(0x40), self.ql.os.profile.getint('KERNEL', 'pid'))
+        self.assertEqual(self.read(0x48), self.ql.os.thread_manager.cur_thread.id)
+        self.assertEqual((self.read(0x7d8), self.read(0x7e0)), (self.read(0x40), self.read(0x48)))
 
 
 @unittest.skipUnless(WINE_ROOTFS and os.path.isdir(WINE_ROOTFS), 'set QL_WINE_ROOTFS to a rootfs with the Wine overlay')
@@ -39,7 +76,7 @@ class WineStartupTest(unittest.TestCase):
         for name in (b'__wine_syscall_dispatcher', b'__wine_unix_call_dispatcher', b'__wine_unixlib_handle'):
             self.assertNotEqual(ql.mem.read_ptr(ntdll[name], 8), 0, name)
 
-    def test_process_init_gets_through_heap_creation_and_its_parameters(self):
+    def test_process_init_gets_as_far_as_file_system_controls(self):
         ql = self.make_ql(profile=WINE_PROFILE)
         startup = ql.loader.wine_startup
         original_params = ql.loader.PEB.ProcessParameters
@@ -48,10 +85,17 @@ class WineStartupTest(unittest.TestCase):
 
         names = [name for _, name in startup.trace]
 
-        # the process heap is reserved and committed, ntdll copies the parameters we built into a block
-        # of its own, releases ours, opens the working directory and asks about its volume
-        self.assertEqual(names, ['NtAllocateVirtualMemory'] * 3 + ['NtFreeVirtualMemory', 'NtOpenFile', 'NtQueryVolumeInformationFile'])
-        self.assertEqual(startup.blocker[1], 'NtQueryVolumeInformationFile')
+        # the process heap, the parameters (ntdll copies the ones we built and frees ours), the working directory and
+        # its volume, the user and the registry settings of ntdll, the image of the process, and its files
+        self.assertEqual(names, [
+            'NtAllocateVirtualMemory', 'NtAllocateVirtualMemory', 'NtAllocateVirtualMemory', 'NtFreeVirtualMemory',
+            'NtOpenFile', 'NtQueryVolumeInformationFile',
+            'NtOpenKey', 'NtQuerySystemInformation', 'NtQueryInformationToken', 'NtCreateKey', 'NtOpenKey', 'NtClose',
+            'NtOpenKey', 'NtOpenKey', 'NtQueryValueKey', 'NtClose',
+            'NtQueryInformationProcess', 'NtSetInformationProcess', 'NtQueryVirtualMemory',
+            'NtOpenFile', 'NtOpenFile', 'NtFsControlFile'
+        ])
+        self.assertEqual(startup.blocker[1], 'NtFsControlFile')
         self.assertNotEqual(ql.loader.PEB.ProcessParameters, original_params)
 
     def test_default_mode_is_unchanged(self):
