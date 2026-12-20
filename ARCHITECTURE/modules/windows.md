@@ -24,6 +24,7 @@ to loaders; UEFI and DOS have separate owners.
 | [fncc.py](../../qiling/os/windows/fncc.py): `winsdkapi` | API prototype/CC decorator and ENTER/EXIT hooks |
 | [dlls/](../../qiling/os/windows/dlls/), [api.py](../../qiling/os/windows/api.py) | DLL hook implementations and exported namespace |
 | [handle.py](../../qiling/os/windows/handle.py): `HandleManager`; [registry.py](../../qiling/os/windows/registry.py): `RegistryManager` | Guest object IDs and hive/overlay state |
+| [nthandles.py](../../qiling/os/windows/nthandles.py): `register` | NT handle syscalls (`NtClose`, `NtDuplicateObject`, `NtQueryObject`) over `ql.os.handle_manager`; current process only |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
@@ -63,6 +64,12 @@ implementation. No universal Windows fixture compiler version is declared.
   x64 `syscall` instruction (x86 guests are rejected, double enabling raises)
   and returns the dispatcher; without that call nothing is intercepted and
   existing API emulation is unchanged.
+- NT handle syscalls treat `HandleManager.predefined` (standard streams,
+  registry roots) as non-kernel handles: `NtClose` and `NtDuplicateObject`
+  reject them with `STATUS_INVALID_HANDLE` and never remove them. Pseudo
+  handles -1..-6 are accepted by `NtClose` and ignored. `NtQueryObject` uses the
+  real class numbers (basic 0, name 1), unlike `ObjectBasicInformation` in
+  `const.py`, which the older `ZwQueryObject` shim depends on.
 - Wine mode (`[WINE] enabled = true` in the profile, off by default;
   needs the DLL overlay below) maps only Wine's `ntdll` natively
   (`load_dll(..., native=True)`: exports are not intercepted, imports are not

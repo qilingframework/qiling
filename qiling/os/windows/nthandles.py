@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+#
+# Cross Platform and Multi Architecture Advanced Binary Emulation Framework
+#
+
+"""NT syscalls that work on handles: NtClose, NtDuplicateObject and NtQueryObject.
+
+They operate on the handle manager of the emulated process (`ql.os.handle_manager`). Only the
+current process is supported: there is a single process, so a duplicate between two processes
+cannot be expressed.
+"""
+
+import struct
+
+from qiling import Qiling
+from qiling.os.windows.const import (
+    STATUS_INFO_LENGTH_MISMATCH,
+    STATUS_INVALID_HANDLE,
+    STATUS_INVALID_INFO_CLASS,
+    STATUS_SUCCESS
+)
+from qiling.os.windows.handle import Handle
+from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
+
+# options of NtDuplicateObject
+DUPLICATE_CLOSE_SOURCE = 0x1
+DUPLICATE_SAME_ACCESS  = 0x2
+
+# OBJECT_INFORMATION_CLASS values, as of winternl.h. note that these are not what the ObjectBasicInformation
+# constant in const.py says, which the existing NtQueryObject emulation relies on
+OBJECT_BASIC_INFORMATION = 0
+OBJECT_NAME_INFORMATION  = 1
+
+OBJECT_BASIC_INFORMATION_SIZE = 0x38
+UNICODE_STRING_SIZE = 16
+
+# pseudo handles: -1 is the current process, -2 the current thread, down to -6
+PSEUDO_HANDLE_MIN = 0xfffffffffffffffa
+
+
+def _is_pseudo(handle: int) -> bool:
+    return PSEUDO_HANDLE_MIN <= handle <= 0xffffffffffffffff
+
+
+def _is_current_process(ql: Qiling, handle: int) -> bool:
+    return handle == 0xffffffffffffffff or handle == ql.os.pid
+
+
+def _lookup(ql: Qiling, value: int) -> 'Handle | None':
+    """Find a kernel handle; the predefined handles are not."""
+
+    manager = ql.os.handle_manager
+
+    if value in manager.predefined:
+        return None
+
+    return manager.get(value)
+
+
+def nt_close(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtClose(HANDLE Handle)"""
+
+    value = args[0]
+
+    # closing a pseudo handle is accepted and does nothing
+    if _is_pseudo(value):
+        return STATUS_SUCCESS
+
+    if _lookup(ql, value) is None:
+        return STATUS_INVALID_HANDLE
+
+    ql.os.handle_manager.delete(value)
+
+    return STATUS_SUCCESS
+
+
+def nt_duplicate_object(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtDuplicateObject(HANDLE SourceProcessHandle, HANDLE SourceHandle, HANDLE TargetProcessHandle,
+    PHANDLE TargetHandle, ACCESS_MASK DesiredAccess, ULONG HandleAttributes, ULONG Options)"""
+
+    source_process, source, target_process, target = args[0], args[1], args[2], args[3]
+    access, options = args[4] & 0xffffffff, args[6] & 0xffffffff
+
+    if not (_is_current_process(ql, source_process) and _is_current_process(ql, target_process)):
+        return STATUS_INVALID_HANDLE
+
+    handle = _lookup(ql, source)
+
+    if handle is None:
+        return STATUS_INVALID_HANDLE
+
+    # the target is optional: without it, the call may only close the source
+    if target:
+        permissions = handle.permissions if options & DUPLICATE_SAME_ACCESS else access
+        duplicate = Handle(obj=handle.obj, name=handle.name, permissions=permissions)
+
+        ql.os.handle_manager.append(duplicate)
+        ql.mem.write_ptr(target, duplicate.id, 8)
+
+    if options & DUPLICATE_CLOSE_SOURCE:
+        ql.os.handle_manager.delete(source)
+
+    return STATUS_SUCCESS
+
+
+def nt_query_object(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQueryObject(HANDLE Handle, OBJECT_INFORMATION_CLASS Class, PVOID Information, ULONG Length, PULONG ReturnLength)"""
+
+    value, info_class, buffer, length, return_length = args[0], args[1] & 0xffffffff, args[2], args[3] & 0xffffffff, args[4]
+
+    handle = _lookup(ql, value)
+
+    if handle is None:
+        return STATUS_INVALID_HANDLE
+
+    if info_class == OBJECT_BASIC_INFORMATION:
+        # attributes, access, handle count, pointer count, 2 pool charges, 3 reserved, 3 sizes, creation time
+        data = struct.pack('<12IQ', 0, handle.permissions or 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+    elif info_class == OBJECT_NAME_INFORMATION:
+        name = (handle.name or '').encode('utf-16le')
+
+        # a UNICODE_STRING that points to its own text, which follows it
+        data = struct.pack('<HHIQ', len(name), len(name) + 2, 0, buffer + UNICODE_STRING_SIZE) + name + b'\x00\x00'
+
+    else:
+        return STATUS_INVALID_INFO_CLASS
+
+    if return_length:
+        ql.mem.write_ptr(return_length, len(data), 4)
+
+    if length < len(data):
+        return STATUS_INFO_LENGTH_MISMATCH
+
+    ql.mem.write(buffer, data)
+
+    return STATUS_SUCCESS
+
+
+def register(backend: PythonBackend) -> None:
+    backend.register('NtClose')(nt_close)
+    backend.register('NtDuplicateObject')(nt_duplicate_object)
+    backend.register('NtQueryObject')(nt_query_object)

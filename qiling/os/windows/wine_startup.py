@@ -20,6 +20,7 @@ from typing import Callable, Mapping, Optional, Union
 
 from qiling import Qiling
 from qiling.os.const import POINTER
+from qiling.os.windows import nthandles
 from qiling.os.windows.const import STATUS_SUCCESS
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
 
@@ -213,6 +214,7 @@ class WineStartup:
         self.__build_start_context(context, ntdll[b'RtlUserThreadStart'], exe_entry)
 
         self.backend.register('NtContinue')(nt_continue)
+        nthandles.register(self.backend)
 
         ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
 
