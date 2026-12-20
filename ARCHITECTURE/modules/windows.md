@@ -24,6 +24,7 @@ to loaders; UEFI and DOS have separate owners.
 | [fncc.py](../../qiling/os/windows/fncc.py): `winsdkapi` | API prototype/CC decorator and ENTER/EXIT hooks |
 | [dlls/](../../qiling/os/windows/dlls/), [api.py](../../qiling/os/windows/api.py) | DLL hook implementations and exported namespace |
 | [handle.py](../../qiling/os/windows/handle.py): `HandleManager`; [registry.py](../../qiling/os/windows/registry.py): `RegistryManager` | Guest object IDs and hive/overlay state |
+| [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; not yet wired to the emulator |
 | [thread.py](../../qiling/os/windows/thread.py), [fiber.py](../../qiling/os/windows/fiber.py), [structs.py](../../qiling/os/windows/structs.py), [wdk_const.py](../../qiling/os/windows/wdk_const.py) | Scheduling, guest layouts and driver constants |
 | [test_pe.py](../../tests/test_pe.py), [test_pe_sys.py](../../tests/test_pe_sys.py), [test_peshellcode.py](../../tests/test_peshellcode.py), [tests/](../../tests/) `test_windows*.py`; [examples/src/windows/](../../examples/src/windows/) | User/kernel/shellcode and C/C++ fixtures |
 
@@ -49,6 +50,15 @@ implementation. No universal Windows fixture compiler version is declared.
   Windows handles. Registry hives come from rootfs; the manager persists
   its overlay after normal `run()` completion. Maintain host-file/path
   boundaries when adding APIs.
+- The NT syscall seam (`ntsyscall.py`) is the extension point for real
+  Windows DLLs. `NtSyscallDispatcher(table, backend)` is called with `ql`
+  from a guest `syscall` hook, decodes arguments per the Windows x64
+  convention (r10, rdx, r8, r9, then stack at rsp+0x28), calls
+  `backend.dispatch(ql, number, name, args)` and writes the 32-bit NTSTATUS to
+  rax. Unimplemented or unknown syscalls log and return
+  `STATUS_NOT_IMPLEMENTED`. Backends are interchangeable; `PythonBackend` is
+  the in-process one. Nothing registers the hook yet, so existing API
+  emulation is unchanged.
 - Process PEB/TEB, segment bases and thread contexts couple this module to
   PE initialization and architecture utilities. Base OS save/restore does
   not capture the entire Windows environment.
@@ -67,6 +77,7 @@ shared dispatch just to support one DLL or driver.
 | --- | --- | --- |
 | DLL/API handler | Decorator prototype, export, A/W and error handling | Matching PE/API test; OS base if marshalling changes |
 | Handle/registry/thread state | Ownership/lifetime, guest structs, persistence | Existing Windows regression + PE initialization case |
+| NT syscall handler | Register on `PythonBackend` by syscall name; table numbers are per DLL build | `tests/test_windows_ntsyscall.py`; arg decoding is x64 only |
 | Driver API or shellcode | WDK structures, loader path and CC | `test_pe_sys.py` or `test_peshellcode.py`; loader/arch owners |
 
 ## Verification
