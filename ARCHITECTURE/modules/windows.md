@@ -25,7 +25,7 @@ to loaders; UEFI and DOS have separate owners.
 | [dlls/](../../qiling/os/windows/dlls/), [api.py](../../qiling/os/windows/api.py) | DLL hook implementations and exported namespace |
 | [handle.py](../../qiling/os/windows/handle.py): `HandleManager`; [registry.py](../../qiling/os/windows/registry.py): `RegistryManager` | Guest object IDs and hive/overlay state |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
-| [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; not yet wired to the emulator |
+| [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
 | [thread.py](../../qiling/os/windows/thread.py), [fiber.py](../../qiling/os/windows/fiber.py), [structs.py](../../qiling/os/windows/structs.py), [wdk_const.py](../../qiling/os/windows/wdk_const.py) | Scheduling, guest layouts and driver constants |
 | [test_pe.py](../../tests/test_pe.py), [test_pe_sys.py](../../tests/test_pe_sys.py), [test_peshellcode.py](../../tests/test_peshellcode.py), [tests/](../../tests/) `test_windows*.py`; [examples/src/windows/](../../examples/src/windows/) | User/kernel/shellcode and C/C++ fixtures |
 
@@ -58,8 +58,10 @@ implementation. No universal Windows fixture compiler version is declared.
   `backend.dispatch(ql, number, name, args)` and writes the 32-bit NTSTATUS to
   rax. Unimplemented or unknown syscalls log and return
   `STATUS_NOT_IMPLEMENTED`. Backends are interchangeable; `PythonBackend` is
-  the in-process one. Nothing registers the hook yet, so existing API
-  emulation is unchanged.
+  the in-process one. `ql.os.enable_nt_syscalls(table, backend=None)` hooks the
+  x64 `syscall` instruction (x86 guests are rejected, double enabling raises)
+  and returns the dispatcher; without that call nothing is intercepted and
+  existing API emulation is unchanged.
 - Process PEB/TEB, segment bases and thread contexts couple this module to
   PE initialization and architecture utilities. Base OS save/restore does
   not capture the entire Windows environment.
