@@ -1,0 +1,8 @@
+{
+  "files": {
+    "kernel32.dll": "d619715146aea0e7be03d7c06632ccdd6eb5b6edc3e049a407d579f06a885280",
+    "kernelbase.dll": "30875e36572fff7b6eaee0798e807342fd99fff4a857799d11171e6617c116a5",
+    "ntdll.dll": "5e3846b0c3cdcb4009a5837719cbc02f2635892ed788bc2e592e344cced6b0c2"
+  },
+  "wine_version": "10.0~repack-6 (Debian trixie libwine)"
+}

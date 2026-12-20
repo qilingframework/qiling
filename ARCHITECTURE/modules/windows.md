@@ -24,6 +24,7 @@ to loaders; UEFI and DOS have separate owners.
 | [fncc.py](../../qiling/os/windows/fncc.py): `winsdkapi` | API prototype/CC decorator and ENTER/EXIT hooks |
 | [dlls/](../../qiling/os/windows/dlls/), [api.py](../../qiling/os/windows/api.py) | DLL hook implementations and exported namespace |
 | [handle.py](../../qiling/os/windows/handle.py): `HandleManager`; [registry.py](../../qiling/os/windows/registry.py): `RegistryManager` | Guest object IDs and hive/overlay state |
+| [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; not yet wired to the emulator |
 | [thread.py](../../qiling/os/windows/thread.py), [fiber.py](../../qiling/os/windows/fiber.py), [structs.py](../../qiling/os/windows/structs.py), [wdk_const.py](../../qiling/os/windows/wdk_const.py) | Scheduling, guest layouts and driver constants |
 | [test_pe.py](../../tests/test_pe.py), [test_pe_sys.py](../../tests/test_pe_sys.py), [test_peshellcode.py](../../tests/test_peshellcode.py), [tests/](../../tests/) `test_windows*.py`; [examples/src/windows/](../../examples/src/windows/) | User/kernel/shellcode and C/C++ fixtures |
@@ -88,6 +89,18 @@ Both were attempted and failed before emulation because the matching rootfs
 checks, not passing evidence. With complete system libraries/registry
 fixtures, use the matching Windows scripts and `test_pe.bat` under its
 Windows CI prerequisites. See [tooling](cli-build.md) for fixture preparation.
+
+## Wine DLL Overlay
+
+Wine's PE DLLs are not shipped (LGPL, large). `winecollector.py --wine-dir <dir
+holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--expect
+<manifest>]` replaces `ntdll`, `kernelbase` and `kernel32` in
+`<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
+`<rootfs>/Windows/wine-overlay.json`. It verifies everything before touching
+the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
+shared fixture checkout, so the overlay stays out of git. `--expect` pins the
+build; the shipped manifest matches Debian trixie `libwine` 10.0~repack-6.
+Test: `python -m unittest test_winecollector` from `tests/`.
 
 ## Known Gaps
 

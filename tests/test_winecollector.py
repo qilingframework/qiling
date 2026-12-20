@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+#
+# Cross Platform and Multi Architecture Advanced Binary Emulation Framework
+#
+
+import hashlib
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'examples', 'scripts', 'winecollector.py')
+
+spec = importlib.util.spec_from_file_location('winecollector', SCRIPT)
+winecollector = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(winecollector)
+
+VERSION = '10.0-test'
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class WineCollectorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        self.wine = os.path.join(tmp.name, 'wine')
+        self.rootfs = os.path.join(tmp.name, 'rootfs')
+        self.sysdir = os.path.join(self.rootfs, 'Windows', 'System32')
+
+        os.makedirs(os.path.join(self.wine, 'x86_64-windows'))
+        os.makedirs(self.sysdir)
+
+        self.files = {'ntdll.dll': b'wine ntdll', 'kernel32.dll': b'wine kernel32'}
+
+        for name, data in self.files.items():
+            self.write(os.path.join(self.wine, 'x86_64-windows', name), data)
+
+    @staticmethod
+    def write(path: str, data: bytes) -> None:
+        with open(path, 'wb') as f:
+            f.write(data)
+
+    def read(self, *parts: str) -> bytes:
+        with open(os.path.join(self.sysdir, *parts), 'rb') as f:
+            return f.read()
+
+    def collect(self, **kwargs):
+        return winecollector.collect(self.wine, self.rootfs, ('ntdll.dll', 'kernel32.dll'), VERSION, **kwargs)
+
+    def test_dlls_are_copied_into_system32(self):
+        self.collect()
+
+        for name, data in self.files.items():
+            self.assertEqual(self.read(name), data)
+
+    def test_existing_dll_is_replaced_whatever_its_case(self):
+        self.write(os.path.join(self.sysdir, 'NTDLL.DLL'), b'shim ntdll')
+
+        self.collect()
+
+        self.assertEqual(sorted(n for n in os.listdir(self.sysdir) if n.casefold() == 'ntdll.dll'), ['ntdll.dll'])
+        self.assertEqual(self.read('ntdll.dll'), b'wine ntdll')
+
+    def test_stale_dll_cache_is_removed(self):
+        self.write(os.path.join(self.sysdir, 'ntdll.dll.cache2'), b'cache of the shim dll')
+        self.write(os.path.join(self.sysdir, 'unrelated.dll.cache2'), b'keep me')
+
+        self.collect()
+
+        self.assertFalse(os.path.exists(os.path.join(self.sysdir, 'ntdll.dll.cache2')))
+        self.assertTrue(os.path.exists(os.path.join(self.sysdir, 'unrelated.dll.cache2')))
+
+    def test_manifest_records_version_and_hashes(self):
+        self.collect()
+
+        with open(os.path.join(self.rootfs, 'Windows', 'wine-overlay.json')) as f:
+            manifest = json.load(f)
+
+        self.assertEqual(manifest['wine_version'], VERSION)
+        self.assertEqual(manifest['files'], {name: sha256(data) for name, data in self.files.items()})
+
+    def test_missing_dll_fails_before_anything_is_changed(self):
+        self.write(os.path.join(self.sysdir, 'ntdll.dll'), b'shim ntdll')
+
+        with self.assertRaises(FileNotFoundError) as ctx:
+            winecollector.collect(self.wine, self.rootfs, ('ntdll.dll', 'nosuch.dll'), VERSION)
+
+        self.assertIn('nosuch.dll', str(ctx.exception))
+        self.assertEqual(self.read('ntdll.dll'), b'shim ntdll')
+
+    def test_hash_mismatch_with_pinned_manifest_fails_before_anything_is_changed(self):
+        pinned = {name: sha256(data) for name, data in self.files.items()}
+        pinned['ntdll.dll'] = sha256(b'some other build')
+
+        self.write(os.path.join(self.sysdir, 'ntdll.dll'), b'shim ntdll')
+
+        with self.assertRaises(ValueError) as ctx:
+            self.collect(expect=pinned)
+
+        self.assertIn('ntdll.dll', str(ctx.exception))
+        self.assertEqual(self.read('ntdll.dll'), b'shim ntdll')
+
+    def test_matching_pinned_manifest_is_accepted(self):
+        self.collect(expect={name: sha256(data) for name, data in self.files.items()})
+
+        self.assertEqual(self.read('ntdll.dll'), b'wine ntdll')
+
+    def test_wine_dir_may_be_the_dll_directory_itself(self):
+        direct = os.path.join(self.wine, 'x86_64-windows')
+
+        winecollector.collect(direct, self.rootfs, ('ntdll.dll',), VERSION)
+
+        self.assertEqual(self.read('ntdll.dll'), b'wine ntdll')
+
+
+if __name__ == "__main__":
+    unittest.main()
