@@ -58,7 +58,22 @@ class WineTebTest(unittest.TestCase):
         self.assertEqual((self.read(0x7d8), self.read(0x7e0)), (self.read(0x40), self.read(0x48)))
 
 
-@unittest.skipUnless(WINE_ROOTFS and os.path.isdir(WINE_ROOTFS), 'set QL_WINE_ROOTFS to a rootfs with the Wine overlay')
+def wine_skip_reason() -> str:
+    """Why the tests that need the Wine DLLs cannot run, or an empty string"""
+
+    if not WINE_ROOTFS:
+        return 'QL_WINE_ROOTFS is not set: point it to a copy of the x8664_windows rootfs with the Wine overlay (see tests/test_wine.sh)'
+
+    if not os.path.isdir(WINE_ROOTFS):
+        return f'QL_WINE_ROOTFS is not a directory: {WINE_ROOTFS}'
+
+    if not os.path.isfile(os.path.join(WINE_ROOTFS, 'Windows', 'wine-overlay.json')):
+        return f'no Wine overlay in {WINE_ROOTFS} (Windows/wine-overlay.json): run examples/scripts/winecollector.py on it'
+
+    return ''
+
+
+@unittest.skipIf(wine_skip_reason(), wine_skip_reason())
 class WineStartupTest(unittest.TestCase):
     def make_ql(self, **kwargs) -> Qiling:
         # a run that ends normally keeps the registry keys it made, which would change what the next one asks for

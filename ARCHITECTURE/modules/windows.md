@@ -199,9 +199,13 @@ holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--nls-dir
 the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
 shared fixture checkout, so the overlay stays out of git. `--expect` pins the
 build; the shipped manifest matches Debian trixie `libwine` 10.0~repack-6.
-Tests: `python -m unittest test_winecollector` from `tests/`; the Wine-mode
-tests in `test_wine_startup.py` need `QL_WINE_ROOTFS` set to a rootfs copy with
-the overlay and skip otherwise. Run tests from `tests/` with `PYTHONPATH=..`, or
+Tests: `QL_WINE_ROOTFS=<rootfs copy with the overlay> ./test_wine.sh` from
+`tests/` runs every NT and Wine test (`test_wine.sh` has the steps that build the
+overlay). The Wine-mode tests in `test_wine_startup.py` skip, saying why, when
+`QL_WINE_ROOTFS` is unset, not a directory or has no `Windows/wine-overlay.json`;
+the seam, handle, syscall and `test_winecollector` tests need no Wine DLLs and
+always run. CI does not run the Wine tests: the DLLs are not in the repository,
+so a job would have to fetch `libwine` and run `winecollector.py` first. Run tests from `tests/` with `PYTHONPATH=..`, or
 an installed `qiling` shadows the checkout.
 
 ## Wine Mode Coverage
