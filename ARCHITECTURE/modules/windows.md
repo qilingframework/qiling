@@ -219,7 +219,7 @@ unimplemented API (shim) or syscall (Wine). Measured on 2026-12-22, Wine 10.0 ov
 | program | shim | Wine |
 | --- | --- | --- |
 | x8664_hello, cmdln64, x8664_return_main, x8664_file_upx, Fls, argv, x8664_tls, api_set_dll_demo | hello stops at `_initterm`, the `ucrtbase` ones at `_initterm_e` after ~6k instructions, return_main faults at 0 | run to a normal exit |
-| x8664_clipboard_test | faults at `0x20a88` | exit `STATUS_DLL_NOT_FOUND`: `user32` is not in the overlay |
+| x8664_clipboard_test | faults at `0x20a88` | exit `STATUS_DLL_NOT_FOUND`: it imports `user32` and the debug CRT (`VCRUNTIME140D`, `ucrtbased`, which Wine does not have); `user32` needs `win32u` (the NtUser* GUI syscalls) and `gdi32`, `advapi32`, `sechost` too |
 
 So Wine mode runs 8 of 9 programs to completion; the other one stops on a DLL that is not in the overlay, and no run stops on a missing
 syscall any more (`api_set_dll_demo` needed `NtNotifyChangeKey`, `NtYieldExecution` and CPU information, all added). Shim instruction counts of a few
