@@ -18,6 +18,7 @@ from qiling.os.windows.const import (
     STATUS_MUTANT_NOT_OWNED,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_TYPE_MISMATCH,
+    STATUS_SEMAPHORE_LIMIT_EXCEEDED,
     STATUS_SUCCESS,
     STATUS_TIMEOUT
 )
@@ -28,7 +29,7 @@ from qiling.os.windows.thread import QlWindowsThread
 
 TABLE = {number: name for number, name in enumerate((
     'NtCreateEvent', 'NtSetEvent', 'NtResetEvent', 'NtClearEvent', 'NtPulseEvent', 'NtCreateMutant', 'NtReleaseMutant',
-    'NtWaitForSingleObject', 'NtWaitForMultipleObjects', 'NtDelayExecution'), start=0x100)}
+    'NtWaitForSingleObject', 'NtWaitForMultipleObjects', 'NtDelayExecution', 'NtCreateSemaphore', 'NtReleaseSemaphore'), start=0x100)}
 NUMBER = {name: number for number, name in TABLE.items()}
 
 
@@ -157,6 +158,34 @@ class NtSyncTest(unittest.TestCase):
 
         # no handle was made
         self.assertEqual(len(self.manager.handles), len(HandleManager().handles))
+
+    # semaphores
+
+    def test_a_semaphore_lets_as_many_waits_through_as_its_count(self):
+        self.assertEqual(self.syscall('NtCreateSemaphore', self.HANDLE, 0x1f0003, 0, 2, stack=(3,)), STATUS_SUCCESS)
+        semaphore = self.ql.mem.read_ptr(self.HANDLE, 8)
+
+        self.assertEqual([self.wait(semaphore) for _ in range(3)], [STATUS_SUCCESS, STATUS_SUCCESS, STATUS_TIMEOUT])
+
+        # releasing adds to the count and reports what it was
+        self.assertEqual(self.syscall('NtReleaseSemaphore', semaphore, 3, self.PREVIOUS), STATUS_SUCCESS)
+        self.assertEqual(self.previous(), 0)
+        self.assertEqual([self.wait(semaphore) for _ in range(4)], [STATUS_SUCCESS] * 3 + [STATUS_TIMEOUT])
+
+    def test_a_semaphore_cannot_go_over_its_maximum_and_is_validated(self):
+        self.syscall('NtCreateSemaphore', self.HANDLE, 0, 0, 1, stack=(2,))
+        semaphore = self.ql.mem.read_ptr(self.HANDLE, 8)
+
+        self.assertEqual(self.syscall('NtReleaseSemaphore', semaphore, 2, 0), STATUS_SEMAPHORE_LIMIT_EXCEEDED)
+        self.assertEqual(self.syscall('NtReleaseSemaphore', semaphore, 0, 0), STATUS_INVALID_PARAMETER)
+        self.assertEqual(self.syscall('NtReleaseSemaphore', 0x1234, 1, 0), STATUS_INVALID_HANDLE)
+
+        # the initial count may not be over the maximum, which has to be positive
+        self.assertEqual(self.syscall('NtCreateSemaphore', self.HANDLE, 0, 0, 3, stack=(2,)), STATUS_INVALID_PARAMETER)
+        self.assertEqual(self.syscall('NtCreateSemaphore', self.HANDLE, 0, 0, 0, stack=(0,)), STATUS_INVALID_PARAMETER)
+
+        event = self.add(NtEvent(NOTIFICATION_EVENT, True))
+        self.assertEqual(self.syscall('NtReleaseSemaphore', event, 1, 0), STATUS_OBJECT_TYPE_MISMATCH)
 
     # mutants
 

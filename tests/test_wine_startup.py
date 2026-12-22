@@ -12,7 +12,7 @@ sys.path.append("..")
 
 from qiling import Qiling
 from qiling.const import QL_INTERCEPT, QL_VERBOSE
-from qiling.extensions.pipe import SimpleOutStream
+from qiling.extensions.pipe import SimpleInStream, SimpleOutStream
 from qiling.os.windows.api import LPCSTR
 from qiling.os.windows.fncc import MS64, winsdkapi
 from qiling.os.windows.wine_startup import TEB_SIZE, WineStartup
@@ -222,16 +222,18 @@ class WineStartupTest(unittest.TestCase):
         self.assertIsNone(startup.blocker)
         self.assertEqual(ql.os.exit_code, 1)
 
-    def run_wine_program(self, name: str, *args: str) -> tuple:
+    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'') -> tuple:
         path = os.path.join(WINE_ROOTFS, 'bin', name)
 
         if not os.path.isfile(path):
             self.skipTest(f'{name} is not in the bin directory of the rootfs: copy it from usr/lib/x86_64-linux-gnu/wine/x86_64-windows of libwine')
 
         ql = Qiling([path, *args], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
+        ql.os.stdin = SimpleInStream(0)
+        ql.os.stdin.write(stdin)
         ql.os.stdout = SimpleOutStream(1)
 
-        ql.run(timeout=120_000_000)
+        ql.run(timeout=300_000_000)
 
         return ql, ql.os.stdout.read()
 
@@ -242,6 +244,26 @@ class WineStartupTest(unittest.TestCase):
         self.assertEqual(output, ql.os.profile.get('SYSTEM', 'computername').upper().encode() + b'\r\n')
         self.assertEqual(ql.os.exit_code, 0)
         self.assertIn('NtDeviceIoControlFile', [name for _, name in ql.loader.wine_startup.trace])
+
+    def test_cmd_runs_the_commands_it_reads_from_the_console(self):
+        ql, output = self.run_wine_program('cmd.exe', stdin=b'echo hello\r\ndir\r\nexit\r\n')
+
+        text = output.decode()
+
+        # the banner and the prompt, the echo, and the listing of the root directory of the rootfs through directory queries
+        self.assertIn('Microsoft Windows', text)
+        self.assertIn('C:\\>hello', text)
+        self.assertIn('Volume in drive C is QILING', text)
+        self.assertRegex(text, r'<DIR>\s+Windows')
+        self.assertIsNone(ql.loader.wine_startup.blocker)
+
+        self.assertIn('NtQueryDirectoryFile', [name for _, name in ql.loader.wine_startup.trace])
+
+    def test_attrib_lists_the_files_of_a_directory(self):
+        ql, output = self.run_wine_program('attrib.exe')
+
+        self.assertIn(b'C:\\', output)
+        self.assertEqual(ql.os.exit_code, 0)
 
     def test_reg_prints_its_usage_through_the_console_driver(self):
         ql, output = self.run_wine_program('reg.exe')

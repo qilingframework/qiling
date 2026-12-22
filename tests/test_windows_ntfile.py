@@ -15,12 +15,16 @@ from qiling import Qiling
 from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
 from qiling.os.windows.const import (
     STATUS_ACCESS_DENIED,
+    STATUS_BUFFER_OVERFLOW,
+    STATUS_NO_MORE_FILES,
+    STATUS_NO_SUCH_FILE,
     STATUS_END_OF_FILE,
     STATUS_BUFFER_TOO_SMALL,
     STATUS_FILE_IS_A_DIRECTORY,
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
+    STATUS_INVALID_PARAMETER,
     STATUS_NOT_A_DIRECTORY,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_NAME_COLLISION,
@@ -51,6 +55,10 @@ from qiling.os.windows.ntfile import (
     FSCTL_GET_OBJECT_ID,
     GENERIC_READ,
     GENERIC_WRITE,
+    FILE_BOTH_DIRECTORY_INFORMATION,
+    FILE_DIRECTORY_INFORMATION,
+    FILE_ID_BOTH_DIRECTORY_INFORMATION,
+    FILE_NAMES_INFORMATION,
     NtStandardStream,
     register
 )
@@ -63,6 +71,8 @@ NTWRITEFILE  = 0x08
 NTQUERYINFO  = 0x11
 NTCLOSE      = 0x0f
 NTFSCONTROL  = 0x4c
+NTQUERYDIR   = 0x35
+NTQUERYDIREX = 0x36
 
 TABLE = {
     NTCREATEFILE : 'NtCreateFile',
@@ -71,7 +81,9 @@ TABLE = {
     NTWRITEFILE  : 'NtWriteFile',
     NTQUERYINFO  : 'NtQueryInformationFile',
     NTCLOSE      : 'NtClose',
-    NTFSCONTROL  : 'NtFsControlFile'
+    NTFSCONTROL  : 'NtFsControlFile',
+    NTQUERYDIR   : 'NtQueryDirectoryFile',
+    NTQUERYDIREX : 'NtQueryDirectoryFileEx'
 }
 
 TEST_DIR = 'C:\\Windows\\Temp\\qlnttest'
@@ -258,6 +270,140 @@ class NtFileTest(unittest.TestCase):
         self.assertEqual(self.create(self.dos('sub'), disposition=FILE_CREATE, options=FILE_DIRECTORY_FILE), STATUS_SUCCESS)
 
         self.assertTrue(os.path.isdir(self.host('sub')))
+
+    # directories
+
+    def directory(self, files: tuple = ('b.txt', 'A.txt', 'sub')) -> int:
+        for name in files:
+            path = self.host(name)
+
+            if name == 'sub':
+                os.makedirs(path, exist_ok=True)
+            else:
+                with open(path, 'wb') as f:
+                    f.write(b'x' * 5)
+
+        self.assertEqual(self.open(self.dos(''), options=FILE_DIRECTORY_FILE), STATUS_SUCCESS)
+
+        return self.handle()
+
+    def list(self, handle: int, info_class: int = FILE_DIRECTORY_INFORMATION, length: int = 0x1000, single: int = 0, pattern: str = '', restart: int = 0) -> tuple:
+        """(status, [(name, attributes, size)]) of one call"""
+
+        name = 0
+
+        if pattern:
+            encoded = pattern.encode('utf-16le')
+            self.ql.mem.write(self.NAME + 0x400, encoded)
+            self.ql.mem.write(self.USTR + 0x40, struct.pack('<HHIQ', len(encoded), len(encoded), 0, self.NAME + 0x400))
+            name = self.USTR + 0x40
+
+        status = self.syscall(NTQUERYDIR, handle, 0, 0, 0, stack=(self.IOSB, self.DATA, length, info_class, single, name, restart))
+
+        if status != STATUS_SUCCESS:
+            return status, []
+
+        entries, offset = [], 0
+
+        while True:
+            next_offset, _ = struct.unpack('<II', bytes(self.ql.mem.read(self.DATA + offset, 8)))
+
+            if info_class == FILE_NAMES_INFORMATION:
+                size, attributes, name_length, name_at = 0, 0, self.ql.mem.read_ptr(self.DATA + offset + 8, 4), offset + 12
+            else:
+                # end of file at 0x28, then the attributes and the length of the name
+                size, attributes, name_length = (self.ql.mem.read_ptr(self.DATA + offset + 0x28, 8), self.ql.mem.read_ptr(self.DATA + offset + 0x38, 4),
+                                                 self.ql.mem.read_ptr(self.DATA + offset + 0x3c, 4))
+                name_at = offset + {FILE_DIRECTORY_INFORMATION: 0x40, FILE_BOTH_DIRECTORY_INFORMATION: 0x5e, FILE_ID_BOTH_DIRECTORY_INFORMATION: 0x68}[info_class]
+
+            entries.append((bytes(self.ql.mem.read(self.DATA + name_at, name_length)).decode('utf-16le'), attributes, size))
+
+            if not next_offset:
+                break
+
+            offset += next_offset
+
+        return status, entries
+
+    def test_a_directory_lists_dot_dotdot_and_its_files_with_their_sizes_and_attributes(self):
+        handle = self.directory()
+
+        status, entries = self.list(handle)
+
+        self.assertEqual(status, STATUS_SUCCESS)
+        self.assertEqual([name for name, _, _ in entries], ['.', '..', 'A.txt', 'b.txt', 'sub'])
+        self.assertEqual([(name, attributes, size) for name, attributes, size in entries if name in ('A.txt', 'sub')], [('A.txt', 0x80, 5), ('sub', 0x10, 0)])
+
+        # everything was returned: there is no more
+        self.assertEqual(self.list(handle)[0], STATUS_NO_MORE_FILES)
+
+    def test_the_records_of_every_class_have_the_names_where_the_class_puts_them(self):
+        handle = self.directory()
+
+        for info_class in (FILE_DIRECTORY_INFORMATION, FILE_BOTH_DIRECTORY_INFORMATION, FILE_ID_BOTH_DIRECTORY_INFORMATION, FILE_NAMES_INFORMATION):
+            status, entries = self.list(handle, info_class, restart=1)
+
+            self.assertEqual((status, [name for name, _, _ in entries]), (STATUS_SUCCESS, ['.', '..', 'A.txt', 'b.txt', 'sub']), info_class)
+
+    def test_one_entry_at_a_time_and_as_many_as_fit(self):
+        handle = self.directory()
+
+        self.assertEqual([name for name, _, _ in self.list(handle, single=1)[1]], ['.'])
+        self.assertEqual([name for name, _, _ in self.list(handle, single=1)[1]], ['..'])
+
+        # 3 records of the smallest class fit in 3 * 0x50 bytes at most, and the rest comes in the next call
+        status, entries = self.list(handle, length=0x40 + 2 * 0x40 + 0x10)
+
+        self.assertEqual(status, STATUS_SUCCESS)
+        self.assertLess(len(entries), 3)
+
+        rest = [name for name, _, _ in entries]
+
+        while True:
+            status, entries = self.list(handle)
+
+            if status != STATUS_SUCCESS:
+                break
+
+            rest += [name for name, _, _ in entries]
+
+        self.assertEqual(rest, ['A.txt', 'b.txt', 'sub'])
+
+    def test_the_pattern_of_the_first_call_filters_the_names_whatever_their_case(self):
+        handle = self.directory()
+
+        self.assertEqual([name for name, _, _ in self.list(handle, pattern='*.TXT')[1]], ['A.txt', 'b.txt'])
+
+        # a pattern that matches nothing: no such file the first time
+        other = self.directory()
+
+        self.assertEqual(self.list(other, pattern='zzz*', restart=1)[0], STATUS_NO_SUCH_FILE)
+
+    def test_a_restart_lists_the_directory_again(self):
+        handle = self.directory()
+
+        self.list(handle)
+
+        self.assertEqual([name for name, _, _ in self.list(handle, restart=1)[1]][:2], ['.', '..'])
+
+    def test_a_buffer_too_small_for_one_record_overflows(self):
+        self.assertEqual(self.list(self.directory(), length=0x20)[0], STATUS_BUFFER_OVERFLOW)
+
+    def test_only_directories_can_be_listed(self):
+        self.create(self.dos('file.txt'))
+
+        self.assertEqual(self.list(self.handle())[0], STATUS_INVALID_PARAMETER)
+        self.assertEqual(self.list(self.directory(), info_class=0x7f)[0], STATUS_INVALID_INFO_CLASS)
+
+    def test_the_ex_call_takes_its_options_as_flags(self):
+        handle = self.directory()
+
+        # restart and return a single entry
+        status = self.syscall(NTQUERYDIREX, handle, 0, 0, 0, stack=(self.IOSB, self.DATA, 0x1000, FILE_DIRECTORY_INFORMATION, 0x3, 0))
+
+        self.assertEqual(status, STATUS_SUCCESS)
+        self.assertEqual(self.ql.mem.read_ptr(self.DATA, 4), 0)    # a single record: no next one
+        self.assertEqual(self.ql.mem.read_ptr(self.DATA + 0x3c, 4), 2)    # the name is one character long: '.'
 
     # reading and writing
 

@@ -25,6 +25,8 @@ FILE_DEVICE_CONSOLE = 0x50
 
 IOCTL_CONDRV_GET_MODE       = 0
 IOCTL_CONDRV_SET_MODE       = 1
+IOCTL_CONDRV_READ_CONSOLE   = 10
+IOCTL_CONDRV_READ_FILE      = 11
 IOCTL_CONDRV_WRITE_CONSOLE  = 30
 IOCTL_CONDRV_WRITE_FILE     = 31
 IOCTL_CONDRV_GET_OUTPUT_INFO = 34
@@ -74,7 +76,25 @@ def nt_device_io_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
 
         return set_io_status(ql, iosb, STATUS_SUCCESS)
 
-    if function == IOCTL_CONDRV_GET_MODE:
+    # input comes from the standard input of the emulator; nothing left is the end of the file
+    if function == IOCTL_CONDRV_READ_FILE:
+        data = bytes(stream.file.read(out_length) or b'')
+
+    elif function == IOCTL_CONDRV_READ_CONSOLE:
+        # a line at a time, ending with CR LF as the console gives it, and what follows stays for the next read
+        line = b''
+
+        while len(line) < out_length // 2 and not line.endswith(b'\n'):
+            byte = stream.file.read(1)
+
+            if not byte:
+                break
+
+            line += bytes(byte)
+
+        data = line.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-16le')[:out_length]
+
+    elif function == IOCTL_CONDRV_GET_MODE:
         data = struct.pack('<I', INPUT_MODE if stream.name == 'stdin' else OUTPUT_MODE)
 
     elif function == IOCTL_CONDRV_SET_MODE:
@@ -88,6 +108,9 @@ def nt_device_io_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
 
     if out_length < len(data):
         return set_io_status(ql, iosb, STATUS_BUFFER_TOO_SMALL)
+
+    if function in (IOCTL_CONDRV_READ_FILE, IOCTL_CONDRV_READ_CONSOLE) and not data:
+        return set_io_status(ql, iosb, STATUS_SUCCESS)
 
     ql.mem.write(out_buffer, data)
 

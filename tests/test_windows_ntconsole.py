@@ -11,12 +11,14 @@ sys.path.append("..")
 
 from qiling import Qiling
 from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
-from qiling.extensions.pipe import SimpleOutStream
+from qiling.extensions.pipe import SimpleInStream, SimpleOutStream
 from qiling.os.windows.const import STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_HANDLE, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS
 from qiling.os.windows.handle import Handle, HandleManager
 from qiling.os.windows.ntconsole import (
     IOCTL_CONDRV_GET_MODE,
     IOCTL_CONDRV_GET_OUTPUT_INFO,
+    IOCTL_CONDRV_READ_CONSOLE,
+    IOCTL_CONDRV_READ_FILE,
     IOCTL_CONDRV_SET_MODE,
     IOCTL_CONDRV_WRITE_CONSOLE,
     IOCTL_CONDRV_WRITE_FILE,
@@ -119,6 +121,24 @@ class NtConsoleTest(unittest.TestCase):
 
         self.assertEqual(self.ioctl(self.console, ctl_code(IOCTL_CONDRV_SET_MODE, FILE_WRITE_ACCESS), struct.pack('<I', 1)), STATUS_SUCCESS)
         self.assertEqual(self.ioctl(self.console, code, out_length=2), STATUS_BUFFER_TOO_SMALL)
+
+    def test_the_console_is_read_a_line_at_a_time_and_a_file_in_one_piece(self):
+        keyboard = SimpleInStream(0)
+        keyboard.write(b'first\nsecond\n')
+        self.ql.os.stdin = keyboard
+
+        read_console = ctl_code(IOCTL_CONDRV_READ_CONSOLE, FILE_READ_ACCESS)
+
+        # the line, with the CR that the console puts before the LF; what comes after is for the next read
+        self.assertEqual(self.ioctl(self.keyboard, read_console, out_length=64), STATUS_SUCCESS)
+        self.assertEqual(bytes(self.ql.mem.read(self.OUT, self.information())).decode('utf-16le'), 'first\r\n')
+
+        self.assertEqual(self.ioctl(self.keyboard, ctl_code(IOCTL_CONDRV_READ_FILE, FILE_READ_ACCESS), out_length=64), STATUS_SUCCESS)
+        self.assertEqual(bytes(self.ql.mem.read(self.OUT, self.information())), b'second\n')
+
+        # nothing left: zero bytes, the end of the input
+        self.assertEqual(self.ioctl(self.keyboard, read_console, out_length=64), STATUS_SUCCESS)
+        self.assertEqual(self.information(), 0)
 
     def test_the_screen_buffer_is_an_empty_80_by_25_console(self):
         self.assertEqual(self.ioctl(self.console, ctl_code(IOCTL_CONDRV_GET_OUTPUT_INFO, FILE_READ_ACCESS), out_length=len(OUTPUT_INFO)), STATUS_SUCCESS)

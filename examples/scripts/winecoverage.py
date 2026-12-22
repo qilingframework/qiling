@@ -95,7 +95,7 @@ def measure(path: str, rootfs: str, wine: bool, timeout: int) -> dict:
         command.append('--wine')
 
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout + 60, cwd=ROOT)
+        done = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout + 60, cwd=ROOT)
     except subprocess.TimeoutExpired:
         return {'state': 'timeout', 'instructions': 0, 'first_missing': '', 'exit_code': None}
 
@@ -118,7 +118,7 @@ def main(argv: Optional[list] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.child:
-        print('RESULT ' + json.dumps(run_child(args.child, args.rootfs, args.wine, args.timeout)))
+        print('\nRESULT ' + json.dumps(run_child(args.child, args.rootfs, args.wine, args.timeout)))
 
         return 0
 

@@ -38,8 +38,26 @@ from qiling.os.windows.nthandles import is_current_process, lookup_handle
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 
 # FS_INFORMATION_CLASS: the ones that exist are 1 to 11
+FILE_FS_VOLUME_INFORMATION = 1
+FILE_FS_SIZE_INFORMATION = 3
 FILE_FS_DEVICE_INFORMATION = 4
+FILE_FS_ATTRIBUTE_INFORMATION = 5
+FILE_FS_FULL_SIZE_INFORMATION = 7
 FILE_FS_INFORMATION_CLASSES = range(1, 12)
+
+# the volume of the rootfs, which is one disk of a fixed size with a fixed amount of it free: what the host has says nothing about the
+# emulated machine
+VOLUME_LABEL = 'QILING'
+VOLUME_SERIAL = 0x1234abcd
+BYTES_PER_SECTOR = 512
+SECTORS_PER_UNIT = 8
+TOTAL_UNITS = 25 * 1024 * 1024 * 1024 // (BYTES_PER_SECTOR * SECTORS_PER_UNIT)
+FREE_UNITS = TOTAL_UNITS // 2
+
+FILE_CASE_PRESERVED_NAMES = 0x2
+FILE_UNICODE_ON_DISK = 0x4
+FILE_FILE_COMPRESSION = 0x10
+FILE_NAMED_STREAMS = 0x40000
 
 FILE_DEVICE_DISK       = 7
 FILE_DEVICE_IS_MOUNTED = 0x20
@@ -47,6 +65,7 @@ FILE_DEVICE_IS_MOUNTED = 0x20
 # SYSTEM_INFORMATION_CLASS
 SYSTEM_BASIC_INFORMATION = 0
 SYSTEM_CPU_INFORMATION = 1
+SYSTEM_TIME_OF_DAY_INFORMATION = 3
 SYSTEM_DYNAMIC_TIME_ZONE_INFORMATION = 102
 
 # a class that only Wine knows
@@ -103,6 +122,23 @@ def query_volume_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
         # every file of the rootfs is on the same, mounted, disk
         data = struct.pack('<II', FILE_DEVICE_DISK, FILE_DEVICE_IS_MOUNTED)
 
+    elif info_class == FILE_FS_VOLUME_INFORMATION:
+        label = VOLUME_LABEL.encode('utf-16le')
+
+        # creation time, serial number, length of the label, whether it supports objects, and the label
+        data = struct.pack('<QIIBx', 0, VOLUME_SERIAL, len(label), 0) + label
+
+    elif info_class == FILE_FS_SIZE_INFORMATION:
+        data = struct.pack('<QQII', TOTAL_UNITS, FREE_UNITS, SECTORS_PER_UNIT, BYTES_PER_SECTOR)
+
+    elif info_class == FILE_FS_FULL_SIZE_INFORMATION:
+        data = struct.pack('<QQQII', TOTAL_UNITS, FREE_UNITS, FREE_UNITS, SECTORS_PER_UNIT, BYTES_PER_SECTOR)
+
+    elif info_class == FILE_FS_ATTRIBUTE_INFORMATION:
+        name = 'NTFS'.encode('utf-16le')
+
+        data = struct.pack('<III', FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK, 255, len(name)) + name
+
     elif info_class in FILE_FS_INFORMATION_CLASSES:
         return set_io_status(ql, iosb, STATUS_NOT_IMPLEMENTED)
 
@@ -135,12 +171,20 @@ def query_system_information(ql: Qiling, args: NtSyscallArgs) -> int:
     elif info_class == SYSTEM_CPU_INFORMATION:
         data = struct.pack(SYSTEM_CPU_INFORMATION_FORMAT, PROCESSOR_ARCHITECTURE_AMD64, 6, 0, ql.os.profile.getint('HARDWARE', 'number_processors'), CPU_FEATURES)
 
+    elif info_class == SYSTEM_TIME_OF_DAY_INFORMATION:
+        now = FILETIME_UNIX_EPOCH + time.time_ns() // 100
+
+        # boot time (an hour ago), current time, the bias of the zone (UTC), zone id (not in daylight saving), reserved, boot time and sleep time biases
+        data = struct.pack('<QQqII QQ', now - 3600 * 10_000_000, now, 0, 1, 0, 0, 0)
+
     elif info_class == SYSTEM_DYNAMIC_TIME_ZONE_INFORMATION:
         # the machine runs on UTC, with no daylight saving
         utc = 'UTC'.encode('utf-16le')
         data = struct.pack(TIME_ZONE_INFORMATION_FORMAT, 0, utc, b'', 0, utc, b'', 0, utc, 0)
 
     else:
+        ql.log.warning(f'system information class {info_class} is not implemented')
+
         return STATUS_NOT_IMPLEMENTED
 
     if return_length:

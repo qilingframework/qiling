@@ -9,8 +9,7 @@ The objects are plain Python state; a thread that has to wait is blocked by the 
 (`QlWindowsThreadManagement.leave`), and the syscall that makes an object signaled lets the threads that wait for it
 go on. Waits are timed by the clock of the thread manager, which skips ahead when every thread is waiting.
 
-Not supported: named objects (a name gets STATUS_NOT_IMPLEMENTED), alerts and APCs (waits are never alertable) and
-semaphores.
+Not supported: named objects (a name gets STATUS_NOT_IMPLEMENTED), alerts and APCs (waits are never alertable).
 """
 
 import time
@@ -27,6 +26,7 @@ from qiling.os.windows.const import (
     STATUS_MUTANT_NOT_OWNED,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_TYPE_MISMATCH,
+    STATUS_SEMAPHORE_LIMIT_EXCEEDED,
     STATUS_SUCCESS,
     STATUS_TIMEOUT
 )
@@ -76,6 +76,18 @@ class NtEvent(NtWaitable):
         # a waiter consumes the signal of a synchronization event; that of a notification event stays
         if self.kind == SYNCHRONIZATION_EVENT:
             self.state = False
+
+
+class NtSemaphore(NtWaitable):
+    def __init__(self, count: int, maximum: int) -> None:
+        self.count = count
+        self.maximum = maximum
+
+    def signaled(self, waiter: QlWindowsThread) -> bool:
+        return self.count > 0
+
+    def acquire(self, waiter: QlWindowsThread) -> None:
+        self.count -= 1
 
 
 class NtMutant(NtWaitable):
@@ -284,6 +296,43 @@ def nt_pulse_event(ql: Qiling, args: NtSyscallArgs) -> int:
     return STATUS_SUCCESS
 
 
+def nt_create_semaphore(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtCreateSemaphore(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, LONG InitialCount, LONG MaximumCount)"""
+
+    handle_ptr, access, attributes = args[0], args[1] & 0xffffffff, args[2]
+    count, maximum = args[3] & 0xffffffff, args[4] & 0xffffffff
+
+    # both are LONGs: the maximum has to be positive, and the initial count between zero and it
+    if not 0 < maximum < 1 << 31 or count > maximum:
+        return STATUS_INVALID_PARAMETER
+
+    return _create_object(ql, handle_ptr, access, attributes, NtSemaphore(count, maximum))
+
+
+def nt_release_semaphore(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtReleaseSemaphore(HANDLE Semaphore, LONG ReleaseCount, PLONG PreviousCount)"""
+
+    status, semaphore = _object_of(ql, args[0], NtSemaphore)
+
+    if semaphore is None:
+        return status
+
+    release = args[1] & 0xffffffff
+
+    if not 0 < release < 1 << 31:
+        return STATUS_INVALID_PARAMETER
+
+    if semaphore.count + release > semaphore.maximum:
+        return STATUS_SEMAPHORE_LIMIT_EXCEEDED
+
+    _write_previous(ql, args[2], semaphore.count)
+
+    semaphore.count += release
+    ql.os.thread_manager.wake_waiters()
+
+    return STATUS_SUCCESS
+
+
 def nt_create_mutant(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtCreateMutant(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes, BOOLEAN InitialOwner)"""
 
@@ -381,6 +430,8 @@ def register(backend: PythonBackend) -> None:
     backend.register('NtResetEvent')(nt_reset_event)
     backend.register('NtClearEvent')(nt_clear_event)
     backend.register('NtPulseEvent')(nt_pulse_event)
+    backend.register('NtCreateSemaphore')(nt_create_semaphore)
+    backend.register('NtReleaseSemaphore')(nt_release_semaphore)
     backend.register('NtCreateMutant')(nt_create_mutant)
     backend.register('NtReleaseMutant')(nt_release_mutant)
     backend.register('NtWaitForSingleObject')(nt_wait_for_single_object)

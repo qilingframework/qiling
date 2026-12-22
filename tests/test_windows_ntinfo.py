@@ -137,6 +137,24 @@ class NtInfoTest(unittest.TestCase):
                 self.assertTrue(characteristics & FILE_DEVICE_IS_MOUNTED)
                 self.assertEqual(struct.unpack('<QQ', bytes(self.ql.mem.read(self.IOSB, 16))), (STATUS_SUCCESS, 8))
 
+    def test_the_volume_has_a_label_a_serial_number_a_size_and_a_file_system(self):
+        handle = self.file_handle()
+
+        self.assertEqual(self.query_volume(handle, 1, 0x40), STATUS_SUCCESS)
+        _, serial, label_length, objects = struct.unpack('<QIIBx', bytes(self.ql.mem.read(self.OUT, 18)))
+        self.assertEqual((serial, bytes(self.ql.mem.read(self.OUT + 18, label_length)).decode('utf-16le')), (0x1234abcd, 'QILING'))
+
+        self.assertEqual(self.query_volume(handle, 3, 0x18), STATUS_SUCCESS)
+        total, free, sectors, size = struct.unpack('<QQII', bytes(self.ql.mem.read(self.OUT, 24)))
+        self.assertEqual((sectors * size, 0 < free < total), (4096, True))
+
+        self.assertEqual(self.query_volume(handle, 7, 0x20), STATUS_SUCCESS)
+        self.assertEqual(struct.unpack('<QQQII', bytes(self.ql.mem.read(self.OUT, 32)))[:2], (total, free))
+
+        self.assertEqual(self.query_volume(handle, 5, 0x20), STATUS_SUCCESS)
+        attributes, longest, name_length = struct.unpack('<III', bytes(self.ql.mem.read(self.OUT, 12)))
+        self.assertEqual((longest, bytes(self.ql.mem.read(self.OUT + 12, name_length)).decode('utf-16le')), (255, 'NTFS'))
+
     def test_volume_information_rejects_bad_requests(self):
         handle = self.file_handle()
         plain = Handle(obj='not a file')
@@ -147,7 +165,7 @@ class NtInfoTest(unittest.TestCase):
         self.assertEqual(self.query_volume(plain.id), STATUS_OBJECT_TYPE_MISMATCH)
 
         # a class that exists but is not answered, and one that does not exist
-        self.assertEqual(self.query_volume(handle, info_class=5), STATUS_NOT_IMPLEMENTED)
+        self.assertEqual(self.query_volume(handle, info_class=2), STATUS_NOT_IMPLEMENTED)
         self.assertEqual(self.query_volume(handle, info_class=0x7f), STATUS_INVALID_INFO_CLASS)
 
     # NtQuerySystemInformation
@@ -184,6 +202,16 @@ class NtInfoTest(unittest.TestCase):
         self.assertFalse(features & 0x800000)  # XSAVE, which is not emulated
 
         self.assertEqual(self.syscall(NTQUERYSYSTEM, 1, self.OUT, 8, self.RESULT), STATUS_INFO_LENGTH_MISMATCH)
+
+    def test_the_time_of_day_has_the_boot_time_before_the_current_time(self):
+        before = 116444736000000000 + int(time.time() * 10_000_000)
+
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 3, self.OUT, 48, self.RESULT), STATUS_SUCCESS)
+
+        boot, current, bias, zone_id, _, _, _ = struct.unpack('<QQqIIQQ', bytes(self.ql.mem.read(self.OUT, 48)))
+
+        self.assertTrue(before - 10_000_000 <= current <= before + 100_000_000)
+        self.assertEqual((current - boot, bias), (3600 * 10_000_000, 0))
 
     def test_the_time_zone_is_utc(self):
         self.assertEqual(self.syscall(NTQUERYSYSTEM, 102, self.OUT, 432, self.RESULT), STATUS_SUCCESS)

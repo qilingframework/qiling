@@ -10,6 +10,7 @@ process, which keeps them inside it and matches names case-insensitively. All op
 synchronous; events, APCs and I/O completion are not supported.
 """
 
+import fnmatch
 import ntpath
 import os
 import struct
@@ -19,6 +20,7 @@ from typing import Optional
 from qiling import Qiling
 from qiling.os.windows.const import (
     STATUS_ACCESS_DENIED,
+    STATUS_BUFFER_OVERFLOW,
     STATUS_BUFFER_TOO_SMALL,
     STATUS_END_OF_FILE,
     STATUS_FILE_IS_A_DIRECTORY,
@@ -27,6 +29,8 @@ from qiling.os.windows.const import (
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER,
+    STATUS_NO_MORE_FILES,
+    STATUS_NO_SUCH_FILE,
     STATUS_NOT_A_DIRECTORY,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_NAME_COLLISION,
@@ -79,6 +83,18 @@ FILE_BASIC_INFORMATION    = 4
 FILE_STANDARD_INFORMATION = 5
 FILE_POSITION_INFORMATION = 14
 
+# the classes of NtQueryDirectoryFile that are answered
+FILE_DIRECTORY_INFORMATION          = 1
+FILE_FULL_DIRECTORY_INFORMATION     = 2
+FILE_BOTH_DIRECTORY_INFORMATION     = 3
+FILE_NAMES_INFORMATION              = 12
+FILE_ID_BOTH_DIRECTORY_INFORMATION  = 37
+FILE_ID_FULL_DIRECTORY_INFORMATION  = 38
+
+# flags of NtQueryDirectoryFileEx
+SL_RESTART_SCAN        = 0x1
+SL_RETURN_SINGLE_ENTRY = 0x2
+
 # file system control codes
 FSCTL_GET_OBJECT_ID = 0x0009009c
 
@@ -105,6 +121,10 @@ class NtFile(NtCloseable):
         self.writable = writable
         self.directory = directory
         self.file = file
+
+        # the enumeration of a directory handle: what is left to return, and the pattern of the first call
+        self.listing: Optional[list] = None
+        self.pattern = '*'
 
     @property
     def closed(self) -> bool:
@@ -383,6 +403,10 @@ def nt_query_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
     if not isinstance(file, NtFile):
         return set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
 
+    # the console is a device, with no file to tell about
+    if isinstance(file, NtStandardStream):
+        return set_io_status(ql, iosb, STATUS_INVALID_DEVICE_REQUEST)
+
     stat = os.stat(file.host_path)
 
     if info_class == FILE_BASIC_INFORMATION:
@@ -437,6 +461,9 @@ def nt_fs_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
     if output_length < OBJECT_ID_BUFFER_SIZE:
         return set_io_status(ql, iosb, STATUS_BUFFER_TOO_SMALL)
 
+    if isinstance(file, NtStandardStream):
+        return set_io_status(ql, iosb, STATUS_INVALID_DEVICE_REQUEST)
+
     # the object id of a file is made of what identifies it on the host: its inode and its device
     stat = os.stat(file.host_path)
 
@@ -445,7 +472,136 @@ def nt_fs_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
     return set_io_status(ql, iosb, STATUS_SUCCESS, OBJECT_ID_BUFFER_SIZE)
 
 
+def _dos_match(pattern: str, name: str) -> bool:
+    """Whether a name matches a pattern with the wildcards of the file system: * and ?, and the DOS ones < > and "."""
+
+    pattern = pattern.casefold().replace('<', '*').replace('>', '?').replace('"', '.')
+
+    # *.* is every name, with an extension or not
+    if pattern == '*.*':
+        pattern = '*'
+
+    return fnmatch.fnmatchcase(name.casefold(), pattern.replace('[', '[[]'))
+
+
+def _directory_entry(info_class: int, name: str, path: str, index: int) -> bytes:
+    """One FILE_*_DIRECTORY_INFORMATION record of the class, without the offset of the next one"""
+
+    stat = os.stat(path)
+    is_directory = os.path.isdir(path)
+
+    encoded = name.encode('utf-16le')
+    size = 0 if is_directory else stat.st_size
+    attributes = FILE_ATTRIBUTE_DIRECTORY if is_directory else FILE_ATTRIBUTE_NORMAL
+    times = struct.pack('<QQQQ', _filetime(stat.st_ctime), _filetime(stat.st_atime), _filetime(stat.st_mtime), _filetime(stat.st_ctime))
+
+    if info_class == FILE_NAMES_INFORMATION:
+        return struct.pack('<II', 0, index) + struct.pack('<I', len(encoded)) + encoded
+
+    head = struct.pack('<II', 0, index) + times + struct.pack('<QQII', size, (size + 0xfff) & ~0xfff, attributes, len(encoded))
+
+    if info_class == FILE_DIRECTORY_INFORMATION:
+        return head + encoded
+
+    # the extended attributes, which there are none of
+    if info_class == FILE_FULL_DIRECTORY_INFORMATION:
+        return head + struct.pack('<I', 0) + encoded
+
+    # a short name of no length, in its place of 12 characters
+    if info_class == FILE_BOTH_DIRECTORY_INFORMATION:
+        return head + struct.pack('<IB1x24s', 0, 0, b'') + encoded
+
+    if info_class == FILE_ID_FULL_DIRECTORY_INFORMATION:
+        return head + struct.pack('<I4xQ', 0, stat.st_ino) + encoded
+
+    # FILE_ID_BOTH_DIRECTORY_INFORMATION
+    return head + struct.pack('<IB1x24s2xQ', 0, 0, b'', stat.st_ino) + encoded
+
+
+DIRECTORY_CLASSES = (FILE_DIRECTORY_INFORMATION, FILE_FULL_DIRECTORY_INFORMATION, FILE_BOTH_DIRECTORY_INFORMATION, FILE_NAMES_INFORMATION,
+                     FILE_ID_BOTH_DIRECTORY_INFORMATION, FILE_ID_FULL_DIRECTORY_INFORMATION)
+
+
+def _query_directory(ql: Qiling, handle_value: int, iosb: int, buffer: int, length: int, info_class: int, single: bool, pattern_ptr: int, restart: bool) -> int:
+    handle = _file_of(ql, handle_value)
+
+    if handle is None:
+        return set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
+
+    directory = handle.obj
+
+    if not isinstance(directory, NtFile):
+        return set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
+
+    if not directory.directory:
+        return set_io_status(ql, iosb, STATUS_INVALID_PARAMETER)
+
+    if info_class not in DIRECTORY_CLASSES:
+        return set_io_status(ql, iosb, STATUS_INVALID_INFO_CLASS)
+
+    # the first call, or a restart, reads the directory; the pattern is that of the first call
+    first = directory.listing is None or restart
+
+    if first:
+        if pattern_ptr:
+            directory.pattern = _read_unicode_string(ql, pattern_ptr)
+        elif directory.listing is None:
+            directory.pattern = '*'
+
+        names = ['.', '..'] + sorted(os.listdir(directory.host_path), key=str.casefold)
+        directory.listing = [name for name in names if _dos_match(directory.pattern, name)]
+
+    if not directory.listing:
+        return set_io_status(ql, iosb, STATUS_NO_SUCH_FILE if first else STATUS_NO_MORE_FILES)
+
+    records = []
+    used = 0
+
+    for name in directory.listing:
+        entry = _directory_entry(info_class, name, os.path.join(directory.host_path, name), len(records))
+
+        # the records are aligned on 8 bytes, the last one is not padded
+        if used + len(entry) > length:
+            break
+
+        records.append(entry)
+        used += len(entry) + -len(entry) % 8
+
+        if single:
+            break
+
+    if not records:
+        return set_io_status(ql, iosb, STATUS_BUFFER_OVERFLOW)
+
+    del directory.listing[:len(records)]
+
+    # every record but the last tells where the next one is
+    data = b''.join(struct.pack('<I', len(entry) + -len(entry) % 8) + entry[4:] + b'\x00' * (-len(entry) % 8) for entry in records[:-1]) + records[-1]
+
+    ql.mem.write(buffer, data)
+
+    return set_io_status(ql, iosb, STATUS_SUCCESS, len(data))
+
+
+def nt_query_directory_file(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQueryDirectoryFile(HANDLE File, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS Class, BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan)"""
+
+    return _query_directory(ql, args[0], args[4], args[5], args[6] & 0xffffffff, args[7] & 0xffffffff, bool(args[8] & 0xff), args[9], bool(args[10] & 0xff))
+
+
+def nt_query_directory_file_ex(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQueryDirectoryFileEx(HANDLE File, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS Class, ULONG QueryFlags, PUNICODE_STRING FileName)"""
+
+    flags = args[8] & 0xffffffff
+
+    return _query_directory(ql, args[0], args[4], args[5], args[6] & 0xffffffff, args[7] & 0xffffffff, bool(flags & SL_RETURN_SINGLE_ENTRY), args[9], bool(flags & SL_RESTART_SCAN))
+
+
 def register(backend: PythonBackend) -> None:
+    backend.register('NtQueryDirectoryFile')(nt_query_directory_file)
+    backend.register('NtQueryDirectoryFileEx')(nt_query_directory_file_ex)
     backend.register('NtCreateFile')(nt_create_file)
     backend.register('NtOpenFile')(nt_open_file)
     backend.register('NtReadFile')(nt_read_file)
