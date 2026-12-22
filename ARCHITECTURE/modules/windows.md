@@ -30,6 +30,7 @@ PE parsing belongs to loaders; UEFI and DOS have separate owners.
 | [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile`, `NtFsControlFile` (`FSCTL_GET_OBJECT_ID` only: an id from device and inode) over the rootfs (synchronous only) |
 | [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtOpenKeyEx`, `NtNotifyChangeKey` (asynchronous only; stays pending), `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
 | [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation` (basic and CPU information, UTC time zone), `NtQuerySystemTime`, `NtQueryPerformanceCounter`, `NtQueryInformationToken` and `NtOpenProcessToken[Ex]` (pseudo token handles or an `NtToken` handle: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (basic and image information, debug port, execute flags) |
+| [ntconsole.py](../../qiling/os/windows/ntconsole.py) | `NtDeviceIoControlFile` on the standard handles, which are Wine's console driver (condrv) for kernelbase: write (UTF-16 to UTF-8 on the standard stream), get and set mode, screen buffer information (an empty 80x25 console); other ioctls and other devices get `STATUS_NOT_IMPLEMENTED` |
 | [ntuser.py](../../qiling/os/windows/ntuser.py): `NtClipboard` | win32u's syscalls (`NtUser*`, numbered by the stubs of `win32u.dll` once it is mapped): `NtUserInitializeClientPfnArrays`, the process clipboard (`NtUserOpenClipboard`, `Close`, `Empty`, `Count`, `IsClipboardFormatAvailable`, `SetClipboardData`, `GetClipboardData`: formats, data and the handle the program gave, one open thread) and `NtUserGetSystemDpiForProcess`; results that are handles use `Wide` |
 | [ntthread.py](../../qiling/os/windows/ntthread.py) | `NtGetNextThread`, `NtCreateThreadEx` (through a factory given to `register`), `NtYieldExecution`, `NtTerminateThread`, `NtTerminateProcess` (no process: the other threads; the current one: stops with the exit code), `NtSuspendThread`, `NtResumeThread`, `NtQueryInformationThread` (basic, last thread, suspend count) over the `QlWindowsThread` objects of `ql.os.thread_manager` |
 | [ntsync.py](../../qiling/os/windows/ntsync.py): `NtEvent`, `NtMutant`, `NtWait` | `NtCreateEvent`, `NtSetEvent`, `NtResetEvent`, `NtClearEvent`, `NtPulseEvent`, `NtCreateMutant`, `NtReleaseMutant`, `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtDelayExecution`; waits block the thread in the cooperative scheduler |
@@ -124,7 +125,7 @@ implementation. No universal Windows fixture compiler version is declared.
   the NT memory, start context on its stack, starts in `LdrInitializeThunk`; it
   is checked structurally, not run through ntdll). A run that ends normally
   saves the registry overlay (`<rootfs>/registry/<exe>_diff.json`), so keys made
-  by one run are found by the next. The system time zone is UTC.
+  by one run are found by the next. `init_registry` adds the values wineboot would have put in a prefix and that the DLLs need (the name of the computer, from the profile) unless the hives have them. The system time zone is UTC.
   `NtSyscallDispatcher` compensates `rip` for unicorn skipping the 2-byte
   `syscall` after the hook, so a handler may set `rip` as it means it; a handler
   that returns no status (every register set) is always compensated, even if it
@@ -197,7 +198,7 @@ skip with their reason.
 Wine's PE DLLs are not shipped (LGPL, large). `winecollector.py --wine-dir <dir
 holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--nls-dir
 <dir of the *.nls files>] [--expect <manifest>]` replaces `ntdll`, `kernelbase`,
-`kernel32`, `msvcrt`, `ucrtbase`, `vcruntime140`, `apisetschema`, `user32`, `win32u`, `gdi32`, `advapi32` and `sechost` (and copies the nls files; `--extra-dll` copies other files by name, such as the `zlib1.dll` that Wine's `user32` imports and `libz-mingw-w64` has; `--crt-aliases` makes `ucrtbased.dll` and `vcruntime140d.dll`, forwarders to the release runtimes, for programs built in debug mode, with `_CrtDbgReport[W]` as code that returns 0) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
+`kernel32`, `msvcrt`, `ucrtbase`, `vcruntime140`, `apisetschema`, `user32`, `win32u`, `gdi32`, `advapi32`, `sechost` and what Wine's own console programs import (`ole32`, `combase`, `rpcrt4`, `shell32`, `shlwapi`, `shcore`, `iphlpapi`, `dnsapi`, `netapi32`, `netutils`, `nsi`, `secur32`, `coml2`) (and copies the nls files; `--extra-dll` copies other files by name, such as the `zlib1.dll` that Wine's `user32` imports and `libz-mingw-w64` has; `--crt-aliases` makes `ucrtbased.dll` and `vcruntime140d.dll`, forwarders to the release runtimes, for programs built in debug mode, with `_CrtDbgReport[W]` as code that returns 0) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
 `<rootfs>/Windows/wine-overlay.json`. It verifies everything before touching
 the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
 shared fixture checkout, so the overlay stays out of git. `--expect` pins the
@@ -232,6 +233,9 @@ corpus gives a longer list.
 
 ## Known Gaps
 
+Sockets do not work in Wine mode: Wine's `ws2_32` (like other DLLs with a unix half) asks `NtQueryVirtualMemory` for its unix library
+(`MemoryWineUnixFuncs`, class 1000) at start and its init fails without one, so the overlay keeps the `ws2_32` of the rootfs, and the network
+tools of Wine (`ping`, `ipconfig`, `netstat`, `net`) cannot do their work. Wine's own console programs were run with no arguments only.
 NT synchronization has no named objects (a name gets `STATUS_NOT_IMPLEMENTED`),
 alertable waits and APCs, semaphores, keyed events or alert-by-thread-id (which
 Wine's own locks use); thread creation through Wine's ntdll has not been run

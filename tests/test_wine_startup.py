@@ -222,6 +222,33 @@ class WineStartupTest(unittest.TestCase):
         self.assertIsNone(startup.blocker)
         self.assertEqual(ql.os.exit_code, 1)
 
+    def run_wine_program(self, name: str, *args: str) -> tuple:
+        path = os.path.join(WINE_ROOTFS, 'bin', name)
+
+        if not os.path.isfile(path):
+            self.skipTest(f'{name} is not in the bin directory of the rootfs: copy it from usr/lib/x86_64-linux-gnu/wine/x86_64-windows of libwine')
+
+        ql = Qiling([path, *args], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
+        ql.os.stdout = SimpleOutStream(1)
+
+        ql.run(timeout=120_000_000)
+
+        return ql, ql.os.stdout.read()
+
+    def test_hostname_prints_the_name_of_the_computer_through_the_console_driver(self):
+        # hostname.exe of Wine: the name is in the registry, which wineboot fills in a Wine prefix, and is written with WriteConsoleW
+        ql, output = self.run_wine_program('hostname.exe')
+
+        self.assertEqual(output, ql.os.profile.get('SYSTEM', 'computername').upper().encode() + b'\r\n')
+        self.assertEqual(ql.os.exit_code, 0)
+        self.assertIn('NtDeviceIoControlFile', [name for _, name in ql.loader.wine_startup.trace])
+
+    def test_reg_prints_its_usage_through_the_console_driver(self):
+        ql, output = self.run_wine_program('reg.exe')
+
+        self.assertIn(b'Invalid syntax', output)
+        self.assertEqual(ql.os.exit_code, 1)
+
     def test_the_ldr_list_of_the_process_has_the_modules_that_ntdll_loaded(self):
         ql = self.make_ql(profile=WINE_PROFILE)
 

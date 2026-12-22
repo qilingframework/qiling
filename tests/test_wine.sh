@@ -13,6 +13,8 @@
 #       --expect ../examples/scripts/wine-10.0-debian.json
 #   QL_WINE_ROOTFS=/tmp/wine_rootfs ./test_wine.sh
 #
+# The tests of Wine's own programs (hostname.exe, reg.exe) run if they are copied into <rootfs>/bin from the same directory as the DLLs.
+#
 # Without QL_WINE_ROOTFS the tests that need the DLLs are skipped, with the reason; the others always run. Run it from
 # tests/. PYTHONPATH makes sure that this checkout is tested, not a copy of qiling that is installed.
 
@@ -21,4 +23,4 @@ export PYTHONPATH=..
 python3 -m unittest -v \
     test_windows_ntsyscall test_windows_ntsyscall_guest test_windows_nthandles test_windows_ntmemory \
     test_windows_ntfile test_windows_ntsection test_windows_ntregistry test_windows_ntinfo test_windows_ntlocale \
-    test_windows_ntsync test_windows_ntthread test_windows_ntuser test_wine_startup test_wine_unixside test_winecollector
+    test_windows_ntsync test_windows_ntthread test_windows_ntuser test_windows_ntconsole test_wine_startup test_wine_unixside test_winecollector

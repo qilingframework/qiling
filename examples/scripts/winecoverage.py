@@ -111,6 +111,7 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument('--rootfs', required=True, help='stock Windows x86-64 rootfs, for shim mode')
     parser.add_argument('--wine-rootfs', help='rootfs with the Wine overlay (winecollector.py), for Wine mode')
     parser.add_argument('--corpus', help='directory of .exe files (default: <rootfs>/bin)')
+    parser.add_argument('--wine-only', action='store_true', help='skip shim mode (for programs that are built for Wine\'s DLLs)')
     parser.add_argument('--timeout', type=int, default=120, help='seconds a run may take')
     parser.add_argument('--child', help=argparse.SUPPRESS)
     parser.add_argument('--wine', action='store_true', help=argparse.SUPPRESS)
@@ -124,7 +125,7 @@ def main(argv: Optional[list] = None) -> int:
     corpus = args.corpus or os.path.join(args.rootfs, 'bin')
     programs = sorted(name for name in os.listdir(corpus) if name.casefold().endswith('.exe') and name not in DEFAULT_SKIP)
 
-    modes = [('shim', args.rootfs)] + ([('wine', args.wine_rootfs)] if args.wine_rootfs else [])
+    modes = ([] if args.wine_only else [('shim', args.rootfs)]) + ([('wine', args.wine_rootfs)] if args.wine_rootfs else [])
 
     print('| program | mode | state | instructions | exit code | first missing |')
     print('| --- | --- | --- | ---: | ---: | --- |')

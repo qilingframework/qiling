@@ -24,8 +24,8 @@ from typing import Callable, Mapping, Optional, Union
 from qiling import Qiling
 from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
-from qiling.os.windows import ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntregistry, ntsection, ntsync, ntthread, ntuser
-from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_SUCCESS
+from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntregistry, ntsection, ntsync, ntthread, ntuser
+from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, REG_TYPES, STATUS_SUCCESS
 from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
 from qiling.os.windows.thread import QlWindowsThread
@@ -278,6 +278,25 @@ class WineStartup:
 
         return thread
 
+    def init_registry(self) -> None:
+        """Make the registry values that Wine's own boot (wineboot) puts in a prefix and that the DLLs rely on: the name of the
+        computer, from the profile, unless the hives have them"""
+
+        regconf = self.ql.os.registry_manager.regconf
+        computer = self.ql.os.profile.get('SYSTEM', 'computername')
+
+        seeds = (
+            ('System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName', 'ComputerName', computer.upper()),
+            ('System\\CurrentControlSet\\Services\\Tcpip\\Parameters', 'Hostname', computer),
+            ('System\\CurrentControlSet\\Services\\Tcpip\\Parameters', 'Domain', '')
+        )
+
+        for key, name, value in seeds:
+            path = f'HKEY_LOCAL_MACHINE\\{key}'
+
+            if not any(existing.casefold() == name.casefold() for existing, _, _ in self.ql.os.registry_manager.values(path)):
+                regconf.write(regconf.canonical_key(path) or path, name, REG_TYPES['REG_SZ'], value)
+
     def init_apiset(self) -> None:
         """Point the PEB at the api set schema, the way Wine's unix half does: it is the `.apiset` section of apisetschema.dll"""
 
@@ -318,6 +337,7 @@ class WineStartup:
 
         self.init_teb()
         self.init_apiset()
+        self.init_registry()
 
         exe_entry = self.loader.entry_point
 
@@ -355,6 +375,7 @@ class WineStartup:
         nthandles.register(self.backend)
         ntmemory.register(self.backend)
         ntfile.register(self.backend)
+        ntconsole.register(self.backend)
         ntsection.register(self.backend)
         ntregistry.register(self.backend)
         ntinfo.register(self.backend)
