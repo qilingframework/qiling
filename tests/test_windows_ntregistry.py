@@ -47,6 +47,7 @@ NTSETVALUEKEY    = 0x60
 NTENUMERATEKEY   = 0x32
 NTENUMERATEVALUE = 0x13
 NTDELETEKEY      = 0x40
+NTOPENKEYEX      = 0x6a
 
 TABLE = {
     NTOPENKEY        : 'NtOpenKey',
@@ -55,7 +56,8 @@ TABLE = {
     NTSETVALUEKEY    : 'NtSetValueKey',
     NTENUMERATEKEY   : 'NtEnumerateKey',
     NTENUMERATEVALUE : 'NtEnumerateValueKey',
-    NTDELETEKEY      : 'NtDeleteKey'
+    NTDELETEKEY      : 'NtDeleteKey',
+    NTOPENKEYEX      : 'NtOpenKeyEx'
 }
 
 REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_DWORD, REG_MULTI_SZ, REG_QWORD = 1, 2, 3, 4, 7, 11
@@ -171,6 +173,12 @@ class NtRegistryTest(unittest.TestCase):
     def test_open_a_key_of_the_hive(self):
         self.assertEqual(self.open(USER_KEY), STATUS_SUCCESS)
         self.assertIsNotNone(self.manager.get(self.key()))
+
+    def test_open_key_ex_opens_like_open_key_and_ignores_its_options(self):
+        self.create('\\Registry\\Machine\\Software\\Ex')
+
+        self.assertEqual(self.syscall(NTOPENKEYEX, self.HANDLE, 0xf003f, self.attributes('\\Registry\\Machine\\Software\\Ex'), 0x20), STATUS_SUCCESS)
+        self.assertEqual(self.syscall(NTOPENKEYEX, self.HANDLE, 0xf003f, self.attributes('\\Registry\\Machine\\Software\\NoSuchEx'), 0), STATUS_OBJECT_NAME_NOT_FOUND)
 
     def test_open_is_case_insensitive(self):
         self.assertEqual(self.open(USER_KEY.upper()), STATUS_SUCCESS)

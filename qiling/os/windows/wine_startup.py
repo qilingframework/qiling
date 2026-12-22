@@ -13,16 +13,22 @@ The unix calls and their numbers are those of Wine 10.0 (dlls/ntdll/unixlib.h).
 """
 
 import ntpath
+import os
 import struct
 import time
+
+import pefile
 
 from typing import Callable, Mapping, Optional, Union
 
 from qiling import Qiling
+from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
-from qiling.os.windows import ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntregistry, ntsection
-from qiling.os.windows.const import MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_SUCCESS
+from qiling.os.windows import ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntregistry, ntsection, ntsync, ntthread
+from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_SUCCESS
+from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
+from qiling.os.windows.thread import QlWindowsThread
 
 UNIX_CALL_LOAD_SO_DLL           = 0
 UNIX_CALL_UNWIND_BUILTIN_DLL    = 1
@@ -43,10 +49,6 @@ UNIX_CALL_NAMES = {
     UNIX_CALL_SPAWNVP             : 'wine_spawnvp',
     UNIX_CALL_SYSTEM_TIME_PRECISE : 'system_time_precise'
 }
-
-# 100ns intervals between 1601-01-01 (the Windows epoch) and 1970-01-01
-FILETIME_UNIX_EPOCH = 116444736000000000
-
 
 def _dbg_write(ql: Qiling, params: int) -> int:
     # struct wine_dbg_write_params { const char *str; unsigned int len; }
@@ -147,6 +149,7 @@ PARAMS_SIZE = 0x410
 PARAMS_FLAGS_NORMALIZED = 1
 
 # offsets of the UNICODE_STRING fields
+PARAMS_STANDARD_INPUT = 0x20
 PARAMS_CURRENT_DIRECTORY = 0x38
 PARAMS_DLL_PATH = 0x50
 PARAMS_IMAGE_PATH_NAME = 0x60
@@ -159,13 +162,21 @@ PARAMS_RUNTIME_INFO = 0xe0
 PARAMS_ENVIRONMENT_SIZE = 0x3f0
 
 
+# size of the x64 TEB that Wine's ntdll uses, see winternl.h
+TEB_SIZE = 0x1838
+
 # offsets in the x64 TEB of what Wine's unix side initializes, see winternl.h
+TEB_STACK_BASE = 0x8
+TEB_STACK_LIMIT = 0x10
+TEB_SELF = 0x30
 TEB_CLIENT_ID = 0x40
+TEB_PEB = 0x60
 TEB_ACTIVATION_CONTEXT_STACK = 0x290
 TEB_ACTIVATION_CONTEXT_STACK_POINTER = 0x2c8
 TEB_REAL_CLIENT_ID = 0x7d8
 TEB_STATIC_UNICODE_STRING = 0x1258
 TEB_STATIC_UNICODE_BUFFER = 0x1268
+TEB_DEALLOCATION_STACK = 0x1478
 STATIC_UNICODE_BUFFER_SIZE = 261 * 2
 
 
@@ -191,10 +202,21 @@ class WineStartup:
         self.blocker: Optional[tuple[int, Optional[str]]] = None
 
     def init_teb(self) -> None:
-        """Set the TEB fields that ntdll expects its unix half to have initialized"""
+        """Set the TEB fields that ntdll expects its unix half to have initialized, in the TEB of the main thread"""
 
+        loader = self.loader
+        thread = self.ql.os.thread_manager.cur_thread
+
+        self.__init_thread_teb(loader.TEB.TebAddress, thread.id, loader.stack_address, loader.stack_address + loader.stack_size)
+
+    def __init_thread_teb(self, teb: int, thread_id: int, stack_limit: int, stack_base: int) -> None:
         mem = self.ql.mem
-        teb = self.loader.TEB.TebAddress
+
+        mem.write_ptr(teb + TEB_SELF, teb, 8)
+        mem.write_ptr(teb + TEB_PEB, self.loader.TEB.PebAddress, 8)
+        mem.write_ptr(teb + TEB_STACK_BASE, stack_base, 8)
+        mem.write_ptr(teb + TEB_STACK_LIMIT, stack_limit, 8)
+        mem.write_ptr(teb + TEB_DEALLOCATION_STACK, stack_limit, 8)
 
         # the stack of activation contexts is part of the TEB, and starts without frames
         stack = teb + TEB_ACTIVATION_CONTEXT_STACK
@@ -211,10 +233,77 @@ class WineStartup:
 
         # the process and the thread, in the same terms as the api emulation answers
         process = self.ql.os.profile.getint('KERNEL', 'pid')
-        thread = self.ql.os.thread_manager.cur_thread.id
 
         for offset in (TEB_CLIENT_ID, TEB_REAL_CLIENT_ID):
-            mem.write(teb + offset, struct.pack('<QQ', process, thread))
+            mem.write(teb + offset, struct.pack('<QQ', process, thread_id))
+
+    def create_thread(self, start: int, argument: int, stack_size: int) -> QlWindowsThread:
+        """Make a thread, as Wine's unix half does for NtCreateThreadEx: it has a TEB and a stack of its own and starts in
+        ntdll, which runs `start(argument)` once it has set the thread up. The scheduler runs it when it is its turn."""
+
+        ql = self.ql
+        memory = ntmemory.memory_of(ql)
+        ntdll = self.loader.import_address_table['ntdll.dll']
+
+        status, teb, _ = memory.allocate(0, TEB_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+
+        if status != STATUS_SUCCESS:
+            raise QlOutOfMemory('no room for the TEB of a thread')
+
+        status, stack, size = memory.allocate(0, stack_size or self.loader.stack_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+
+        if status != STATUS_SUCCESS:
+            raise QlOutOfMemory('no room for the stack of a thread')
+
+        thread = QlWindowsThread(ql)
+        thread.teb = teb
+
+        self.__init_thread_teb(teb, thread.id, stack, stack + size)
+
+        # the start context is on the stack, which ends with it: ntdll continues from it, and this far below the start
+        # context, the stack the function runs on is clear of it
+        context = stack + size - CONTEXT_SIZE
+        self.__build_start_context(context, ntdll[b'RtlUserThreadStart'], start, argument, context - 0x28)
+
+        # the thread starts as the main one did, in LdrInitializeThunk(CONTEXT *context, ...); there is nowhere to return to
+        registers = ql.arch.regs.save()
+        registers.update(rip=ntdll[b'LdrInitializeThunk'], rsp=context - 0x28, rcx=context, rdx=0, r8=0, r9=0, gsbase=teb)
+
+        thread.saved_context = registers
+
+        return thread
+
+    def init_apiset(self) -> None:
+        """Point the PEB at the api set schema, the way Wine's unix half does: it is the `.apiset` section of apisetschema.dll"""
+
+        ql = self.ql
+        path = ql.os.path
+
+        host = path.virtual_to_host_path(ntpath.join(ql.os.winsys, 'apisetschema.dll'))
+
+        if not os.path.isfile(host):
+            host = path.host_casefold_path(host)
+
+        if host is None:
+            ql.log.warning('apisetschema.dll is not in the system directory: api set dlls will not be found')
+
+            return
+
+        pe = pefile.PE(host, fast_load=True)
+        section = next((section for section in pe.sections if section.Name.rstrip(b'\x00') == b'.apiset'), None)
+
+        if section is None:
+            ql.log.warning('apisetschema.dll has no .apiset section')
+
+            return
+
+        data = section.get_data()
+
+        status, schema, _ = ntmemory.memory_of(ql).allocate(0, len(data), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+        assert status == STATUS_SUCCESS
+
+        ql.mem.write(schema, data)
+        self.loader.PEB.ApiSetMap = schema
 
     def prepare(self) -> int:
         """Set everything up and return the address to start emulating from."""
@@ -223,6 +312,7 @@ class WineStartup:
         ntdll = self.loader.import_address_table['ntdll.dll']
 
         self.init_teb()
+        self.init_apiset()
 
         exe_entry = self.loader.entry_point
 
@@ -252,8 +342,9 @@ class WineStartup:
         self.__build_process_parameters(params, size)
         self.loader.PEB.ProcessParameters = params
 
-        context = base + 0x1000
-        self.__build_start_context(context, ntdll[b'RtlUserThreadStart'], exe_entry)
+        # as for any thread, the context is at the top of the stack: ntdll clears the stack below it before it continues from it
+        context = self.loader.TEB.StackBase - CONTEXT_SIZE
+        self.__build_start_context(context, ntdll[b'RtlUserThreadStart'], exe_entry, self.loader.TEB.PebAddress, context - 0x28)
 
         self.backend.register('NtContinue')(nt_continue)
         nthandles.register(self.backend)
@@ -263,6 +354,8 @@ class WineStartup:
         ntregistry.register(self.backend)
         ntinfo.register(self.backend)
         ntlocale.register(self.backend)
+        ntsync.register(self.backend)
+        ntthread.register(self.backend, self.create_thread)
 
         ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
 
@@ -324,6 +417,13 @@ class WineStartup:
         ql.mem.write(address, b'\x00' * PARAMS_SIZE)
         ql.mem.write(address, struct.pack('<III', size, PARAMS_SIZE, PARAMS_FLAGS_NORMALIZED))
 
+        # the standard streams are those of the emulator
+        for i, (name, readable) in enumerate((('stdin', True), ('stdout', False), ('stderr', False))):
+            handle = Handle(obj=ntfile.NtStandardStream(ql, name, readable), name=name)
+            os.handle_manager.append(handle)
+
+            ql.mem.write_ptr(address + PARAMS_STANDARD_INPUT + i * 8, handle.id, 8)
+
         string(PARAMS_CURRENT_DIRECTORY, curdir)
         string(PARAMS_IMAGE_PATH_NAME, image_path)
         string(PARAMS_COMMAND_LINE, cmdline)
@@ -339,9 +439,8 @@ class WineStartup:
 
         return address
 
-    def __build_start_context(self, address: int, thread_start: int, entry: int) -> None:
+    def __build_start_context(self, address: int, thread_start: int, entry: int, argument: int, sp: int) -> None:
         ql = self.ql
-        teb = self.loader.TEB
 
         ql.mem.write(address, b'\x00' * CONTEXT_SIZE)
 
@@ -352,8 +451,9 @@ class WineStartup:
         for _, offset, selector in CONTEXT_SEGMENTS:
             ql.mem.write(address + offset, struct.pack('<H', selector))
 
-        # RtlUserThreadStart(entry, arg) runs the image entry point with the PEB as its argument
-        values = {'rcx': entry, 'rdx': self.loader.TEB.PebAddress, 'rsp': teb.StackBase - 0x28, 'rip': thread_start}
+        # RtlUserThreadStart(entry, arg) runs the entry point of the thread with its argument: for the main thread, the image
+        # entry point with the PEB
+        values = {'rcx': entry, 'rdx': argument, 'rsp': sp, 'rip': thread_start}
 
         for name, offset in CONTEXT_REGISTERS:
             if name in values:

@@ -13,19 +13,23 @@ known but not answered gets STATUS_NOT_IMPLEMENTED, so that it shows up as the n
 
 import os
 import struct
+import time
 
 from typing import Optional
 
 import pefile
 
 from qiling import Qiling
+from qiling.os.windows import structs
 from qiling.os.windows.const import (
+    FILETIME_UNIX_EPOCH,
     STATUS_BUFFER_TOO_SMALL,
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_TYPE_MISMATCH,
+    STATUS_PENDING,
     STATUS_SUCCESS
 )
 from qiling.os.windows.ntfile import NtFile, set_io_status
@@ -39,8 +43,21 @@ FILE_FS_INFORMATION_CLASSES = range(1, 12)
 FILE_DEVICE_DISK       = 7
 FILE_DEVICE_IS_MOUNTED = 0x20
 
-# SYSTEM_INFORMATION_CLASS: a class that only Wine knows
+# SYSTEM_INFORMATION_CLASS
+SYSTEM_BASIC_INFORMATION = 0
+SYSTEM_DYNAMIC_TIME_ZONE_INFORMATION = 102
+
+# a class that only Wine knows
 SYSTEM_WINE_VERSION_INFORMATION = 1000
+
+# SYSTEM_BASIC_INFORMATION as Wine lays it out: reserved, timer resolution (100ns), page size, physical pages, lowest and highest
+# page, allocation granularity, lowest and highest user address, the processors that can be used, how many there are
+SYSTEM_BASIC_INFORMATION_FORMAT = '<IIIIIIQQQQB7x'
+PHYSICAL_PAGES = 0x100000
+
+# RTL_DYNAMIC_TIME_ZONE_INFORMATION: bias, standard name and date and bias, daylight name and date and bias, the name of
+# the key of the zone, whether dynamic daylight saving is disabled
+TIME_ZONE_INFORMATION_FORMAT = '<i64s16si64s16si256sB3x'
 
 # TOKEN_INFORMATION_CLASS
 TOKEN_USER            = 1
@@ -53,6 +70,7 @@ TOKEN_ELEVATION_TYPE_FULL = 2
 PSEUDO_TOKEN_HANDLES = (0xfffffffffffffffc, 0xfffffffffffffffb, 0xfffffffffffffffa)
 
 # PROCESSINFOCLASS
+PROCESS_BASIC_INFORMATION = 0
 PROCESS_DEBUG_PORT        = 7
 PROCESS_EXECUTE_FLAGS     = 34
 PROCESS_IMAGE_INFORMATION = 37
@@ -94,13 +112,35 @@ def query_volume_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
 def query_system_information(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS Class, PVOID Information, ULONG Length, PULONG ReturnLength)"""
 
-    info_class = args[0] & 0xffffffff
+    info_class, buffer, length, return_length = args[0] & 0xffffffff, args[1], args[2] & 0xffffffff, args[3]
 
     # this is what a Windows system answers to a class it has never heard of
     if info_class == SYSTEM_WINE_VERSION_INFORMATION:
         return STATUS_INVALID_INFO_CLASS
 
-    return STATUS_NOT_IMPLEMENTED
+    if info_class == SYSTEM_BASIC_INFORMATION:
+        processors = ql.os.profile.getint('HARDWARE', 'number_processors')
+
+        data = struct.pack(SYSTEM_BASIC_INFORMATION_FORMAT, 0, 156250, 0x1000, PHYSICAL_PAGES, 1, PHYSICAL_PAGES - 1, 0x10000,
+                           0x10000, 0x7ffffffeffff, (1 << processors) - 1, processors)
+
+    elif info_class == SYSTEM_DYNAMIC_TIME_ZONE_INFORMATION:
+        # the machine runs on UTC, with no daylight saving
+        utc = 'UTC'.encode('utf-16le')
+        data = struct.pack(TIME_ZONE_INFORMATION_FORMAT, 0, utc, b'', 0, utc, b'', 0, utc, 0)
+
+    else:
+        return STATUS_NOT_IMPLEMENTED
+
+    if return_length:
+        ql.mem.write_ptr(return_length, len(data), 4)
+
+    if length < len(data):
+        return STATUS_INFO_LENGTH_MISMATCH
+
+    ql.mem.write(buffer, data)
+
+    return STATUS_SUCCESS
 
 
 def _sid(text: str) -> bytes:
@@ -182,7 +222,20 @@ def query_information_process(ql: Qiling, args: NtSyscallArgs) -> int:
 
     info_class, buffer, length, return_length = args[1] & 0xffffffff, args[2], args[3] & 0xffffffff, args[4]
 
-    if info_class == PROCESS_IMAGE_INFORMATION:
+    if info_class == PROCESS_BASIC_INFORMATION:
+        kernel = ql.os.profile['KERNEL']
+
+        # the PEB is the one the TEB of the loader points to, and the process is running: it has no exit status yet
+        data = bytes(structs.make_process_basic_info(ql.arch.bits)(
+            ExitStatus=STATUS_PENDING,
+            PebBaseAddress=ql.loader.TEB.PebAddress,
+            AffinityMask=(1 << ql.os.profile.getint('HARDWARE', 'number_processors')) - 1,
+            BasePriority=8,
+            UniqueProcessId=kernel.getint('pid'),
+            InheritedFromUniqueProcessId=kernel.getint('parent_pid')
+        ))
+
+    elif info_class == PROCESS_IMAGE_INFORMATION:
         # a shellcode has no image
         if ql.code:
             return STATUS_NOT_IMPLEMENTED
@@ -229,9 +282,30 @@ def set_information_process(ql: Qiling, args: NtSyscallArgs) -> int:
     return STATUS_SUCCESS
 
 
+def query_system_time(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQuerySystemTime(PLARGE_INTEGER SystemTime)"""
+
+    ql.mem.write_ptr(args[0], FILETIME_UNIX_EPOCH + time.time_ns() // 100, 8)
+
+    return STATUS_SUCCESS
+
+
+def query_performance_counter(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQueryPerformanceCounter(PLARGE_INTEGER Counter, PLARGE_INTEGER Frequency): a counter of 100ns ticks"""
+
+    ql.mem.write_ptr(args[0], ql.os.thread_manager.now() // 100, 8)
+
+    if args[1]:
+        ql.mem.write_ptr(args[1], 10_000_000, 8)
+
+    return STATUS_SUCCESS
+
+
 def register(backend: PythonBackend) -> None:
     backend.register('NtQueryVolumeInformationFile')(query_volume_information_file)
     backend.register('NtQuerySystemInformation')(query_system_information)
     backend.register('NtQueryInformationToken')(query_information_token)
     backend.register('NtQueryInformationProcess')(query_information_process)
     backend.register('NtSetInformationProcess')(set_information_process)
+    backend.register('NtQuerySystemTime')(query_system_time)
+    backend.register('NtQueryPerformanceCounter')(query_performance_counter)

@@ -30,6 +30,7 @@ from qiling.os.windows.const import (
     STATUS_SUCCESS
 )
 from qiling.os.windows.handle import Handle, HandleManager
+from qiling.extensions.pipe import SimpleOutStream
 from qiling.os.windows.nthandles import nt_close
 from qiling.os.windows.ntfile import (
     FILE_BASIC_INFORMATION,
@@ -50,6 +51,7 @@ from qiling.os.windows.ntfile import (
     FSCTL_GET_OBJECT_ID,
     GENERIC_READ,
     GENERIC_WRITE,
+    NtStandardStream,
     register
 )
 from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
@@ -258,6 +260,23 @@ class NtFileTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.host('sub')))
 
     # reading and writing
+
+    def test_a_standard_stream_can_be_written_but_not_read_and_stays_open_when_closed(self):
+        out = SimpleOutStream(1)
+        self.ql.os.stdout = out
+
+        handle = Handle(obj=NtStandardStream(self.ql, 'stdout', False))
+        self.manager.append(handle)
+
+        # the stream that is written is the current one, with no offset to apply
+        self.assertEqual(self.write(handle.id, b'to the console'), STATUS_SUCCESS)
+        self.assertEqual(self.io_status()[1], 14)
+        self.assertEqual(out.read(), b'to the console')
+
+        self.assertEqual(self.read(handle.id, 4)[0], STATUS_ACCESS_DENIED)
+
+        self.assertEqual(self.syscall(NTCLOSE, handle.id), STATUS_SUCCESS)
+        self.assertEqual(out.write(b'!'), 1)
 
     def test_what_is_written_can_be_read_back(self):
         self.create(self.dos('rw.txt'))

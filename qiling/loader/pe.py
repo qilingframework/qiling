@@ -20,7 +20,7 @@ from qiling.arch.x86_const import FS_SEGMENT_ADDR, GS_SEGMENT_ADDR
 from qiling.const import QL_ARCH, QL_STATE
 from qiling.exception import QlErrorArch
 from qiling.os.const import POINTER
-from qiling.os.windows.wine_startup import WineStartup
+from qiling.os.windows.wine_startup import TEB_SIZE as WINE_TEB_SIZE, WineStartup
 from qiling.os.windows.api import HINSTANCE, DWORD, LPVOID
 from qiling.os.windows.fncc import CDECL
 from qiling.os.windows.utils import has_lib_ext
@@ -508,7 +508,13 @@ class Process:
         teb_struct = make_teb(self.ql.arch.bits)
 
         teb_addr = self.structure_last_addr
-        peb_addr = self.ql.mem.align_up(teb_addr + teb_struct.sizeof(), 0x10)
+        teb_size = teb_struct.sizeof()
+
+        # the fields of the TEB that wine's ntdll uses go well past the ones of the struct
+        if self.ql.os.profile.getboolean('WINE', 'enabled', fallback=False):
+            teb_size = max(teb_size, WINE_TEB_SIZE)
+
+        peb_addr = self.ql.mem.align_up(teb_addr + teb_size, 0x10)
 
         teb_obj = teb_struct.volatile_ref(self.ql.mem, teb_addr)
         teb_obj.StackBase  = self.stack_address + self.stack_size
@@ -865,6 +871,11 @@ class QlLoaderPE(QlLoader, Process):
 
         self.stack_address = self.ql.os.profile.getint(ossection, 'stack_address')
         self.stack_size    = self.ql.os.profile.getint(ossection, 'stack_size')
+
+        # wine's ntdll has frames that need the stack the image asks for, which the profile's stack is too small for
+        if pe is not None and self.ql.os.profile.getboolean('WINE', 'enabled', fallback=False):
+            self.stack_size = max(self.stack_size, pe.OPTIONAL_HEADER.SizeOfStackReserve)
+
         self.image_address = self.ql.os.profile.getint(ossection, 'image_address')
         self.dll_address   = self.ql.os.profile.getint(ossection, 'dll_address')
         self.entry_point   = self.ql.os.profile.getint(ossection, 'entry_point')

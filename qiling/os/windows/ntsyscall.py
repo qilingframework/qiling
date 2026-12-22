@@ -113,8 +113,9 @@ class NtSyscallDispatcher:
         status = self.backend.dispatch(ql, number, name, NtSyscallArgs(ql))
 
         # a handler that continues somewhere else sets rip to where it wants to be; make up for
-        # unicorn skipping the syscall instruction afterwards
-        if ql.arch.regs.rip != rip:
+        # unicorn skipping the syscall instruction afterwards. one that has set every register
+        # (status None) always does, even if it moved to the very same address
+        if status is None or ql.arch.regs.rip != rip:
             ql.arch.regs.rip -= SYSCALL_INSN_SIZE
 
         if status is not None:

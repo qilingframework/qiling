@@ -104,6 +104,18 @@ class NtSyscallTest(unittest.TestCase):
 
         self.assertEqual(self.ql.arch.regs.rip, 0x401000 - 2)
 
+    def test_rip_is_compensated_when_a_handler_that_sets_every_register_lands_on_the_same_address(self):
+        # a handler that switches to a context saved at this very syscall instruction (another thread that was about to issue
+        # it) must not make the instruction be skipped: no status means that the registers are all set, rip included
+        @self.backend.register('NtClose')
+        def handler(ql, args):
+            ql.arch.regs.rip = 0x403000
+
+        self.ql.arch.regs.rip = 0x403000
+        self.syscall(NTCLOSE)
+
+        self.assertEqual(self.ql.arch.regs.rip, 0x403000 - 2)
+
     def test_rip_is_left_alone_when_a_handler_does_not_move_it(self):
         @self.backend.register('NtClose')
         def handler(ql, args):

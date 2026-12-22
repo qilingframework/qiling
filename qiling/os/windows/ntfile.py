@@ -115,6 +115,29 @@ class NtFile(NtCloseable):
             self.file.close()
 
 
+class NtStandardStream(NtFile):
+    """What a handle of a standard stream of the emulated process refers to. The stream belongs to the emulator, which may
+    replace it (`ql.os.stdout = ...`) after the process started, so it is looked up on every use; closing the handle leaves
+    it open."""
+
+    def __init__(self, ql: Qiling, name: str, readable: bool) -> None:
+        self.ql = ql
+        self.name = name
+
+        super().__init__('', f'\\Device\\ConDrv\\{name}', readable, not readable, False)
+
+    @property
+    def file(self):
+        return getattr(self.ql.os, self.name)
+
+    @file.setter
+    def file(self, value) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
 def _filetime(seconds: float) -> int:
     return int((seconds + FILETIME_UNIX_EPOCH_SECONDS) * 10_000_000)
 
@@ -316,7 +339,9 @@ def _transfer(ql: Qiling, args: NtSyscallArgs, writing: bool) -> int:
 
     if writing:
         written = file.file.write(bytes(ql.mem.read(buffer, length)))
-        file.file.flush()
+        # the streams of the emulator are not all files that can be flushed
+        if hasattr(file.file, 'flush'):
+            file.file.flush()
 
         return set_io_status(ql, iosb, STATUS_SUCCESS, written)
 

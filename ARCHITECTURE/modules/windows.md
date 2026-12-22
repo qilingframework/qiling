@@ -27,14 +27,17 @@ to loaders; UEFI and DOS have separate owners.
 | [nthandles.py](../../qiling/os/windows/nthandles.py): `register` | NT handle syscalls (`NtClose`, `NtDuplicateObject`, `NtQueryObject`) over `ql.os.handle_manager`; current process only |
 | [ntmemory.py](../../qiling/os/windows/ntmemory.py): `NtVirtualMemory`, `memory_of` | NT virtual memory: reserve/commit/decommit/release with per-page protection over `ql.mem`; also keeps the views of sections (`map_view`) |
 | [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile`, `NtFsControlFile` (`FSCTL_GET_OBJECT_ID` only: an id from device and inode) over the rootfs (synchronous only) |
-| [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
-| [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation`, `NtQueryInformationToken` (pseudo token handles: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (image information, debug port, execute flags) |
+| [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtOpenKeyEx`, `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
+| [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation` (basic information, UTC time zone), `NtQuerySystemTime`, `NtQueryPerformanceCounter`, `NtQueryInformationToken` (pseudo token handles: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (basic and image information, debug port, execute flags) |
+| [ntthread.py](../../qiling/os/windows/ntthread.py) | `NtGetNextThread`, `NtCreateThreadEx` (through a factory given to `register`), `NtTerminateThread`, `NtTerminateProcess` (no process: the other threads; the current one: stops with the exit code), `NtSuspendThread`, `NtResumeThread`, `NtQueryInformationThread` (basic, last thread, suspend count) over the `QlWindowsThread` objects of `ql.os.thread_manager` |
+| [ntsync.py](../../qiling/os/windows/ntsync.py): `NtEvent`, `NtMutant`, `NtWait` | `NtCreateEvent`, `NtSetEvent`, `NtResetEvent`, `NtClearEvent`, `NtPulseEvent`, `NtCreateMutant`, `NtReleaseMutant`, `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtDelayExecution`; waits block the thread in the cooperative scheduler |
 | [ntlocale.py](../../qiling/os/windows/ntlocale.py) | Locale: `NtInitializeNlsFiles`, `NtGetNlsSectionPtr` (case map, code pages, normalization, sort keys; each file mapped once, read only), default locale and UI language queries from the profile; tables come from `[WINE] nlsdir` (default `System32`) |
 | [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtQuerySection` (basic, image information): PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
-| [thread.py](../../qiling/os/windows/thread.py), [fiber.py](../../qiling/os/windows/fiber.py), [structs.py](../../qiling/os/windows/structs.py), [wdk_const.py](../../qiling/os/windows/wdk_const.py) | Scheduling, guest layouts and driver constants |
+| [thread.py](../../qiling/os/windows/thread.py): `QlWindowsThread`, `QlWindowsThreadManagement` | Cooperative scheduler: round robin on a code hook, waits, suspend counts, `leave()` to switch threads from inside a syscall |
+| [fiber.py](../../qiling/os/windows/fiber.py), [structs.py](../../qiling/os/windows/structs.py), [wdk_const.py](../../qiling/os/windows/wdk_const.py) | Fibers, guest layouts and driver constants |
 | [test_pe.py](../../tests/test_pe.py), [test_pe_sys.py](../../tests/test_pe_sys.py), [test_peshellcode.py](../../tests/test_peshellcode.py), [tests/](../../tests/) `test_windows*.py`; [examples/src/windows/](../../examples/src/windows/) | User/kernel/shellcode and C/C++ fixtures |
 
 ## Local Conventions
@@ -97,18 +100,52 @@ implementation. No universal Windows fixture compiler version is declared.
   needs the DLL overlay below) maps only Wine's `ntdll` natively
   (`load_dll(..., native=True)`: exports are not intercepted, imports are not
   resolved, no `DllMain`) and starts the process in `LdrInitializeThunk` through
-  `WineStartup`. Wine's ntdll then loads every other DLL itself with syscalls,
-  so a backend (not yet written) must map PE images. Syscalls are traced in
-  `WineStartup.trace`; without a handler the first one stops the run and is kept
-  in `WineStartup.blocker`. As of the Wine 10.0 overlay, init gets through heap
-  creation, process-parameter parsing, registry settings, the token and the
-  process image information, then maps `kernel32.dll` and `kernelbase.dll` with
-  its own loader (sections, protections), sets up the locale from the nls
-  tables of the overlay and stops at `NtGetNextThread`. x64 only.
-  `WineStartup.init_teb` sets the TEB fields Wine's unix side owns (activation
-  context stack, static unicode string, client id).
+  `WineStartup`. Wine's ntdll then loads every other DLL itself with syscalls
+  (`ql.loader.images` lists them as sections are mapped; its own PEB/LDR lists
+  are the ones the guest sees). With the overlay, `x8664_hello.exe` loads
+  `kernel32`, `kernelbase` and `msvcrt`, runs and prints through Wine's msvcrt
+  (`NtWriteFile` on the standard handles) and exits with `NtTerminateProcess`.
+  Syscalls are traced in `WineStartup.trace`; without a handler the first one
+  stops the run and is kept in `WineStartup.blocker`. x64 only. Details of the
+  startup: the main stack is at least the image's `SizeOfStackReserve` (ntdll
+  clears 0xf0000 bytes of stack below the start CONTEXT, which sits at the top
+  of the stack as for any thread); the loader reserves the full Wine TEB
+  (`TEB_SIZE`) so its fields do not overlap the PEB; `PEB->ApiSetMap` is the
+  `.apiset` section of the overlay's `apisetschema.dll` (`init_apiset`);
+  `RTL_USER_PROCESS_PARAMETERS` carries handles of the standard streams
+  (`NtStandardStream`: the current `ql.os.stdin/stdout/stderr`, looked up at each
+  use, never closed); `init_teb` sets the TEB fields Wine's unix side owns (self,
+  PEB, stack, activation context stack, static unicode string, client id);
+  `create_thread` makes a thread the way the unix side does (TEB and stack from
+  the NT memory, start context on its stack, starts in `LdrInitializeThunk`; it
+  is checked structurally, not run through ntdll). A run that ends normally
+  saves the registry overlay (`<rootfs>/registry/<exe>_diff.json`), so keys made
+  by one run are found by the next. The system time zone is UTC.
   `NtSyscallDispatcher` compensates `rip` for unicorn skipping the 2-byte
-  `syscall` after the hook, so a handler may set `rip` as it means it.
+  `syscall` after the hook, so a handler may set `rip` as it means it; a handler
+  that returns no status (every register set) is always compensated, even if it
+  lands on the same address.
+- Threads (`thread.py`, `ntthread.py`, `ntsync.py`): one thread runs at a time and
+  every `QlWindowsThread` carries its registers, including `gsbase`, which is the
+  address of its TEB; threads made by NT syscalls have a TEB of their own, the
+  threads of the API emulation share the one of the loader. A thread is
+  scheduled when `is_runnable()`: running, not waiting for a thread of the
+  older `waitforthreads` list, not suspended (`suspend_count`) and with no wait
+  that is still on. A syscall that cannot go on (wait, self suspend, terminate)
+  calls `thread_manager.leave()`, which saves the thread to resume after the
+  `syscall` instruction with the status of the syscall, restores another and
+  returns None, which makes the dispatcher compensate `rip` even if the other
+  thread was at the same address. Objects that signal (`NtEvent`, `NtMutant`,
+  threads) complete the waits of other threads at once (`wake_waiters`), a wait
+  that is satisfied takes the object (a synchronization event is cleared, a
+  mutant owned). Time is the clock of the thread manager (host monotonic time
+  plus a skew): when no thread can run, the clock goes forward to the first
+  deadline instead of the emulator sleeping, and when there is none the
+  emulation stops with an error (deadlock). A mutant that its thread leaves
+  owned is abandoned when the thread terminates; the last thread to terminate
+  stops the emulation. `ntthread.register(backend, factory)` takes the function
+  that makes a thread, because stacks and TEBs depend on how the process was
+  started. Thread ids start at 1.
 - Process PEB/TEB, segment bases and thread contexts couple this module to
   PE initialization and architecture utilities. Base OS save/restore does
   not capture the entire Windows environment.
@@ -128,6 +165,7 @@ shared dispatch just to support one DLL or driver.
 | DLL/API handler | Decorator prototype, export, A/W and error handling | Matching PE/API test; OS base if marshalling changes |
 | Handle/registry/thread state | Ownership/lifetime, guest structs, persistence | Existing Windows regression + PE initialization case |
 | NT syscall handler | Register on `PythonBackend` by syscall name; table numbers are per DLL build | `tests/test_windows_ntsyscall.py`; arg decoding is x64 only |
+| Thread, wait or scheduler change | `thread.py`, `ntthread.py`, `ntsync.py`; the shim threads (`CreateThread`) use the same scheduler | `tests/test_windows_ntsync.py`, `tests/test_windows_ntthread.py` (two-thread handshake in guest code) |
 | Driver API or shellcode | WDK structures, loader path and CC | `test_pe_sys.py` or `test_peshellcode.py`; loader/arch owners |
 
 ## Verification
@@ -143,8 +181,8 @@ Windows CI prerequisites. See [tooling](cli-build.md) for fixture preparation.
 
 Wine's PE DLLs are not shipped (LGPL, large). `winecollector.py --wine-dir <dir
 holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--nls-dir
-<dir of the *.nls files>] [--expect <manifest>]` replaces `ntdll`, `kernelbase` and
-`kernel32` (and copies the nls files) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
+<dir of the *.nls files>] [--expect <manifest>]` replaces `ntdll`, `kernelbase`,
+`kernel32`, `msvcrt` and `apisetschema` (and copies the nls files) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
 `<rootfs>/Windows/wine-overlay.json`. It verifies everything before touching
 the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
 shared fixture checkout, so the overlay stays out of git. `--expect` pins the
@@ -156,6 +194,11 @@ an installed `qiling` shadows the checkout.
 
 ## Known Gaps
 
+NT synchronization has no named objects (a name gets `STATUS_NOT_IMPLEMENTED`),
+alertable waits and APCs, semaphores, keyed events or alert-by-thread-id (which
+Wine's own locks use); thread creation through Wine's ntdll has not been run
+beyond the structure of the thread (no program here creates one). Wine mode is
+proven for `x8664_hello.exe` only; other programs will meet syscalls without handlers.
 Full Windows verification requires collected system libraries and registry
 fixtures; Linux checks do not substitute for the Windows CI job. API
 coverage is demand-driven and includes stubs; inspect the target hook before

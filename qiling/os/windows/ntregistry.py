@@ -190,7 +190,8 @@ def _new_key_handle(ql: Qiling, handle_ptr: int, access: int, path: str, nt_name
 
 
 def nt_open_key(ql: Qiling, args: NtSyscallArgs) -> int:
-    """NtOpenKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes)"""
+    """NtOpenKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes); NtOpenKeyEx has the same
+    arguments, and options that mean nothing here"""
 
     status, path, nt_name = _resolve(ql, args[2])
 
@@ -396,6 +397,7 @@ def nt_delete_key(ql: Qiling, args: NtSyscallArgs) -> int:
 
 def register(backend: PythonBackend) -> None:
     backend.register('NtOpenKey')(nt_open_key)
+    backend.register('NtOpenKeyEx')(nt_open_key)
     backend.register('NtCreateKey')(nt_create_key)
     backend.register('NtQueryValueKey')(nt_query_value_key)
     backend.register('NtEnumerateValueKey')(nt_enumerate_value_key)

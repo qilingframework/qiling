@@ -6,6 +6,7 @@
 import os
 import struct
 import sys
+import time
 import unittest
 
 sys.path.append("..")
@@ -21,6 +22,7 @@ from qiling.os.windows.const import (
     STATUS_INVALID_INFO_CLASS,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_TYPE_MISMATCH,
+    STATUS_PENDING,
     STATUS_SUCCESS
 )
 from qiling.os.windows.handle import Handle, HandleManager
@@ -29,6 +31,7 @@ from qiling.os.windows.ntinfo import (
     FILE_DEVICE_DISK,
     FILE_DEVICE_IS_MOUNTED,
     FILE_FS_DEVICE_INFORMATION,
+    PROCESS_BASIC_INFORMATION,
     PROCESS_DEBUG_PORT,
     PROCESS_EXECUTE_FLAGS,
     PROCESS_IMAGE_INFORMATION,
@@ -45,13 +48,17 @@ NTQUERYSYSTEM    = 0x36
 NTQUERYTOKEN     = 0x21
 NTQUERYPROCESS   = 0x19
 NTSETPROCESS     = 0x1c
+NTQUERYTIME      = 0x5a
+NTQUERYCOUNTER   = 0x31
 
 TABLE = {
     NTQUERYVOLUME  : 'NtQueryVolumeInformationFile',
     NTQUERYSYSTEM  : 'NtQuerySystemInformation',
     NTQUERYTOKEN   : 'NtQueryInformationToken',
     NTQUERYPROCESS : 'NtQueryInformationProcess',
-    NTSETPROCESS   : 'NtSetInformationProcess'
+    NTSETPROCESS   : 'NtSetInformationProcess',
+    NTQUERYTIME    : 'NtQuerySystemTime',
+    NTQUERYCOUNTER : 'NtQueryPerformanceCounter'
 }
 
 CURRENT_PROCESS = 0xffffffffffffffff
@@ -151,6 +158,44 @@ class NtInfoTest(unittest.TestCase):
     def query_token(self, handle: int, info_class: int, length: int = 0x100) -> int:
         return self.syscall(NTQUERYTOKEN, handle, info_class, self.OUT, length, stack=(self.RESULT,))
 
+    def test_basic_system_information_describes_the_machine_the_profile_does(self):
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 0, self.OUT, 0x40, self.RESULT), STATUS_SUCCESS)
+        self.assertEqual(self.result_length(), 0x40)
+
+        values = struct.unpack('<IIIIIIQQQQB7x', bytes(self.ql.mem.read(self.OUT, 0x40)))
+        processors = self.ql.os.profile.getint('HARDWARE', 'number_processors')
+
+        self.assertEqual(values[2], 0x1000)
+        self.assertEqual(values[6:], (0x10000, 0x10000, 0x7ffffffeffff, (1 << processors) - 1, processors))
+
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 0, self.OUT, 0x3f, self.RESULT), STATUS_INFO_LENGTH_MISMATCH)
+
+    def test_the_time_zone_is_utc(self):
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 102, self.OUT, 432, self.RESULT), STATUS_SUCCESS)
+
+        bias, standard, _, _, daylight, _, _, key, disabled = struct.unpack('<i64s16si64s16si256sB3x', bytes(self.ql.mem.read(self.OUT, 432)))
+
+        self.assertEqual((bias, standard[:6], daylight[:6], key[:6], disabled), (0, 'UTC'.encode('utf-16le'), 'UTC'.encode('utf-16le'), 'UTC'.encode('utf-16le'), 0))
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 102, self.OUT, 100, self.RESULT), STATUS_INFO_LENGTH_MISMATCH)
+
+    def test_the_system_time_is_now_as_a_filetime(self):
+        before = 116444736000000000 + int(time.time() * 10_000_000)
+
+        self.assertEqual(self.syscall(NTQUERYTIME, self.OUT), STATUS_SUCCESS)
+
+        after = 116444736000000000 + int(time.time() * 10_000_000)
+
+        self.assertTrue(before - 10_000_000 <= self.ql.mem.read_ptr(self.OUT, 8) <= after)
+
+    def test_the_performance_counter_goes_on_and_counts_ten_million_a_second(self):
+        self.assertEqual(self.syscall(NTQUERYCOUNTER, self.OUT, self.OUT + 8), STATUS_SUCCESS)
+        first = self.ql.mem.read_ptr(self.OUT, 8)
+
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT + 8, 8), 10_000_000)
+
+        self.assertEqual(self.syscall(NTQUERYCOUNTER, self.OUT, 0), STATUS_SUCCESS)
+        self.assertGreaterEqual(self.ql.mem.read_ptr(self.OUT, 8), first)
+
     def test_token_user_is_the_sid_of_the_current_user(self):
         sid_text = self.ql.os.profile.get('USER', 'sid')
         numbers = [int(part) for part in sid_text.split('-')[1:]]
@@ -205,6 +250,21 @@ class NtInfoTest(unittest.TestCase):
         self.assertEqual((characteristics, dll_characteristics, machine), (pe.FILE_HEADER.Characteristics, optional.DllCharacteristics, pe.FILE_HEADER.Machine))
         self.assertEqual((file_size, checksum, loader_flags), (os.path.getsize(self.IMAGE), optional.CheckSum, optional.LoaderFlags))
         self.assertTrue(contains_code)
+
+    def test_basic_information_agrees_with_the_peb_and_the_profile(self):
+        self.assertEqual(self.query_process(PROCESS_BASIC_INFORMATION, length=0x30), STATUS_SUCCESS)
+        self.assertEqual(self.result_length(), 0x30)
+
+        exit_status, peb, affinity, priority, pid, parent = struct.unpack('<I4xQQI4xQQ', bytes(self.ql.mem.read(self.OUT, 0x30)))
+        kernel = self.ql.os.profile['KERNEL']
+
+        self.assertEqual(exit_status, STATUS_PENDING)
+        self.assertEqual(peb, self.ql.loader.TEB.PebAddress)
+        self.assertEqual(self.ql.mem.read_ptr(self.ql.loader.TEB.TebAddress + 0x60, 8), peb)
+        self.assertEqual(affinity, (1 << self.ql.os.profile.getint('HARDWARE', 'number_processors')) - 1)
+        self.assertEqual((pid, parent), (kernel.getint('pid'), kernel.getint('parent_pid')))
+
+        self.assertEqual(self.query_process(PROCESS_BASIC_INFORMATION, length=0x20), STATUS_INFO_LENGTH_MISMATCH)
 
     def test_the_process_is_not_being_debugged(self):
         self.assertEqual(self.query_process(PROCESS_DEBUG_PORT, length=8), STATUS_SUCCESS)

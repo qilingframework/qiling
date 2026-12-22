@@ -12,7 +12,8 @@ sys.path.append("..")
 
 from qiling import Qiling
 from qiling.const import QL_VERBOSE
-from qiling.os.windows.wine_startup import WineStartup
+from qiling.extensions.pipe import SimpleOutStream
+from qiling.os.windows.wine_startup import TEB_SIZE, WineStartup
 
 # a copy of the x8664_windows rootfs with Wine's DLLs and nls files overlaid, see examples/scripts/winecollector.py (--nls-dir)
 WINE_ROOTFS = os.environ.get('QL_WINE_ROOTFS')
@@ -58,6 +59,12 @@ class WineTebTest(unittest.TestCase):
 @unittest.skipUnless(WINE_ROOTFS and os.path.isdir(WINE_ROOTFS), 'set QL_WINE_ROOTFS to a rootfs with the Wine overlay')
 class WineStartupTest(unittest.TestCase):
     def make_ql(self, **kwargs) -> Qiling:
+        # a run that ends normally keeps the registry keys it made, which would change what the next one asks for
+        diff = os.path.join(WINE_ROOTFS, 'registry', 'x8664_hello.exe_diff.json')
+
+        if os.path.exists(diff):
+            os.remove(diff)
+
         return Qiling([os.path.join(WINE_ROOTFS, 'bin', 'x8664_hello.exe')], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, **kwargs)
 
     def test_only_ntdll_is_mapped_and_it_is_not_intercepted(self):
@@ -76,7 +83,7 @@ class WineStartupTest(unittest.TestCase):
         for name in (b'__wine_syscall_dispatcher', b'__wine_unix_call_dispatcher', b'__wine_unixlib_handle'):
             self.assertNotEqual(ql.mem.read_ptr(ntdll[name], 8), 0, name)
 
-    def test_ntdll_maps_kernel32_and_its_imports_sets_up_the_locale_and_wants_threads(self):
+    def test_ntdll_maps_kernel32_and_its_imports_sets_up_the_locale_and_walks_the_threads(self):
         ql = self.make_ql(profile=WINE_PROFILE)
         startup = ql.loader.wine_startup
         original_params = ql.loader.PEB.ProcessParameters
@@ -105,10 +112,100 @@ class WineStartupTest(unittest.TestCase):
         loaded = {os.path.basename(image.path).casefold() for image in ql.loader.images}
         self.assertTrue({'kernel32.dll', 'kernelbase.dll'} <= loaded, loaded)
 
-        # it looks for the manifest of the executable, sets up the locale from the nls tables of the overlay, and then wants
-        # to know about the threads of the process
-        self.assertEqual(names[-5:], ['NtOpenFile', 'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr', 'NtGetNextThread'])
-        self.assertEqual(startup.blocker[1], 'NtGetNextThread')
+        # it looks for the manifest of the executable, sets up the locale from the nls tables of the overlay, and then, to
+        # prepare the thread local storage of the dll it has mapped, walks the threads of the process: the one it is running
+        locale = names.index('NtInitializeNlsFiles')
+        self.assertEqual(names[locale - 1:locale + 6], ['NtOpenFile', 'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr',
+                                                         'NtGetNextThread', 'NtQueryInformationThread', 'NtGetNextThread'])
+
+        # it goes on to the dlls the program imports, msvcrt among them, and runs the program, which writes to the console and exits
+        self.assertIn('msvcrt.dll', loaded)
+        self.assertIn('NtContinue', names)
+        self.assertEqual(names[-3:], ['NtTerminateProcess', 'NtWriteFile', 'NtTerminateProcess'])
+        self.assertIsNone(startup.blocker)
+        self.assertEqual(ql.os.exit_code, 0)
+
+    def test_hello_prints_through_wines_own_msvcrt(self):
+        ql = self.make_ql(profile=WINE_PROFILE)
+        ql.os.stdout = SimpleOutStream(1)
+
+        ql.run(timeout=90_000_000)
+
+        self.assertEqual(ql.os.stdout.read(), b'Hello world!\r\n')
+
+        # the images that ntdll mapped are the ones the loader lists, with the ranges they are mapped at
+        images = {os.path.basename(image.path).casefold(): image for image in ql.loader.images}
+
+        for name in ('ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'msvcrt.dll'):
+            self.assertIn(name, images)
+            self.assertTrue(all(ql.mem.is_mapped(address, 1) for address in (images[name].base, images[name].end - 1)), name)
+
+    def test_the_ldr_list_of_the_process_has_the_modules_that_ntdll_loaded(self):
+        ql = self.make_ql(profile=WINE_PROFILE)
+
+        ql.run(timeout=90_000_000)
+
+        # PEB_LDR_DATA, whose InLoadOrderModuleList is at 0x10; each LDR_DATA_TABLE_ENTRY has DllBase at 0x30 and BaseDllName at 0x58
+        ldr = ql.mem.read_ptr(ql.loader.TEB.PebAddress + 0x18, 8)
+        head = ldr + 0x10
+
+        modules = {}
+        entry = ql.mem.read_ptr(head, 8)
+
+        while entry != head:
+            base = ql.mem.read_ptr(entry + 0x30, 8)
+            length, _, _, buffer = struct.unpack('<HHIQ', bytes(ql.mem.read(entry + 0x58, 16)))
+
+            modules[bytes(ql.mem.read(buffer, length)).decode('utf-16le').casefold()] = base
+            entry = ql.mem.read_ptr(entry, 8)
+
+        images = {os.path.basename(image.path).casefold(): image.base for image in ql.loader.images}
+
+        for name in ('x8664_hello.exe', 'ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'msvcrt.dll'):
+            self.assertEqual(modules.get(name), images[name], name)
+
+    def test_the_api_set_schema_is_where_the_peb_says(self):
+        ql = self.make_ql(profile=WINE_PROFILE)
+
+        # the schema of apisetschema.dll starts with its version, 6 for the namespace of Windows 10
+        schema = ql.mem.read_ptr(ql.loader.TEB.PebAddress + 0x68, 8)
+
+        self.assertNotEqual(schema, 0)
+        self.assertEqual(ql.mem.read_ptr(schema, 4), 6)
+
+    def test_the_teb_is_complete_and_does_not_reach_into_the_peb(self):
+        ql = self.make_ql(profile=WINE_PROFILE)
+        teb = ql.loader.TEB
+
+        self.assertGreaterEqual(teb.PebAddress - teb.TebAddress, TEB_SIZE)
+
+    def test_a_thread_for_ntdll_has_a_teb_and_a_stack_of_its_own_and_starts_in_ldrinitializethunk(self):
+        ql = self.make_ql(profile=WINE_PROFILE)
+        ntdll = ql.loader.import_address_table['ntdll.dll']
+
+        thread = ql.loader.wine_startup.create_thread(0x1234, 0x5678, 0x20000)
+
+        def teb(offset: int) -> int:
+            return ql.mem.read_ptr(thread.teb + offset, 8)
+
+        # the TEB points at itself and at the PEB, has the stack and names the thread
+        self.assertNotEqual(thread.teb, ql.loader.TEB.TebAddress)
+        self.assertEqual((teb(0x30), teb(0x60)), (thread.teb, ql.loader.TEB.PebAddress))
+        self.assertEqual((teb(0x40), teb(0x48)), (ql.os.profile.getint('KERNEL', 'pid'), thread.id))
+        self.assertEqual(teb(0x10) + 0x20000, teb(0x8))
+        self.assertEqual(teb(0x1478), teb(0x10))
+        self.assertEqual(teb(0x2c8), thread.teb + 0x290)
+
+        # it starts in LdrInitializeThunk, with the context that continues in RtlUserThreadStart(start, argument)
+        registers = thread.saved_context
+        self.assertEqual((registers['rip'], registers['gsbase']), (ntdll[b'LdrInitializeThunk'], thread.teb))
+
+        context = registers['rcx']
+        self.assertTrue(teb(0x10) <= context < teb(0x8))
+        self.assertEqual([ql.mem.read_ptr(context + offset, 8) for offset in (0x80, 0x88, 0xf8)], [0x1234, 0x5678, ntdll[b'RtlUserThreadStart']])
+
+        # the stack it runs on is clear of the context
+        self.assertLess(ql.mem.read_ptr(context + 0x98, 8), context)
 
     def test_default_mode_is_unchanged(self):
         # the stock rootfs: the default mode must keep loading the shim dlls
