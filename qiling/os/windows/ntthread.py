@@ -23,6 +23,7 @@ from qiling.os.windows.const import (
     STATUS_INVALID_INFO_CLASS,
     STATUS_NO_MEMORY,
     STATUS_NO_MORE_ENTRIES,
+    STATUS_NO_YIELD_PERFORMED,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_SUCCESS,
     STATUS_SUSPEND_COUNT_EXCEEDED,
@@ -238,6 +239,13 @@ def nt_terminate_process(ql: Qiling, args: NtSyscallArgs) -> Optional[int]:
     return STATUS_SUCCESS
 
 
+def nt_yield_execution(ql: Qiling, args: NtSyscallArgs) -> Optional[int]:
+    """NtYieldExecution(): let another thread run; STATUS_NO_YIELD_PERFORMED if there is none"""
+
+    # leave() returns a status only when no other thread could take over
+    return STATUS_NO_YIELD_PERFORMED if ql.os.thread_manager.leave(STATUS_SUCCESS) is not None else None
+
+
 def nt_suspend_thread(ql: Qiling, args: NtSyscallArgs) -> Optional[int]:
     """NtSuspendThread(HANDLE Thread, PULONG PreviousSuspendCount)"""
 
@@ -322,6 +330,7 @@ def register(backend: PythonBackend, create: ThreadFactory) -> None:
     backend.register('NtCreateThreadEx')(lambda ql, args: nt_create_thread_ex(ql, args, create))
     backend.register('NtTerminateThread')(nt_terminate_thread)
     backend.register('NtTerminateProcess')(nt_terminate_process)
+    backend.register('NtYieldExecution')(nt_yield_execution)
     backend.register('NtSuspendThread')(nt_suspend_thread)
     backend.register('NtResumeThread')(nt_resume_thread)
     backend.register('NtQueryInformationThread')(nt_query_information_thread)

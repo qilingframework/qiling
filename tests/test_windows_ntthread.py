@@ -22,6 +22,7 @@ from qiling.os.windows.const import (
     STATUS_INVALID_INFO_CLASS,
     STATUS_NO_MEMORY,
     STATUS_NO_MORE_ENTRIES,
+    STATUS_NO_YIELD_PERFORMED,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_PENDING,
     STATUS_SUCCESS,
@@ -35,7 +36,7 @@ from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, Pyt
 from qiling.os.windows.thread import QlWindowsThread, THREAD_STATUS
 
 NAMES = (
-    'NtGetNextThread', 'NtCreateThreadEx', 'NtTerminateThread', 'NtTerminateProcess', 'NtSuspendThread', 'NtResumeThread', 'NtQueryInformationThread',
+    'NtGetNextThread', 'NtCreateThreadEx', 'NtTerminateThread', 'NtTerminateProcess', 'NtYieldExecution', 'NtSuspendThread', 'NtResumeThread', 'NtQueryInformationThread',
     'NtCreateEvent', 'NtSetEvent', 'NtCreateMutant', 'NtReleaseMutant', 'NtWaitForSingleObject', 'NtWaitForMultipleObjects',
     'NtDelayExecution'
 )
@@ -283,6 +284,15 @@ class NtThreadTest(unittest.TestCase):
         self.assertTrue(first.is_stop() and second.is_stop())
         self.assertEqual((first.exit_status, second.exit_status), (3, 3))
         self.assertFalse(self.main.is_stop())
+
+    def test_yielding_with_no_other_thread_performs_no_yield(self):
+        self.assertEqual(self.syscall('NtYieldExecution'), STATUS_NO_YIELD_PERFORMED)
+
+        # a thread that waits, or is suspended, is no one to yield to
+        other, _ = self.add_thread()
+        other.suspend_count = 1
+
+        self.assertEqual(self.syscall('NtYieldExecution'), STATUS_NO_YIELD_PERFORMED)
 
     def test_only_the_current_process_can_be_terminated(self):
         self.assertEqual(self.syscall('NtTerminateProcess', 0x4321, 1), STATUS_INVALID_HANDLE)
@@ -574,6 +584,21 @@ class NtThreadGuestTest(unittest.TestCase):
         self.assertEqual(self.var(ql, self.BEFORE), 0)
         self.assertEqual(self.var(ql, self.PREVIOUS, 4), 1)
         self.assertEqual(self.var(ql, self.RESULT), 0x42)
+
+    def test_yielding_lets_the_other_threads_run_and_the_caller_goes_on(self):
+        ql = self.run_guest(f'''
+            {self.create_worker()}
+            {self.sys('NtYieldExecution')}
+            {self.store(self.RESULT)}
+            {self.sys('NtWaitForSingleObject', Val(self.THREAD), 0, 0)}
+            mov rax, [r15 + {self.SHARED:#x}]
+            {self.store(self.RESULT2)}
+        ''', f'''
+            mov qword ptr [r15 + {self.SHARED:#x}], 6
+        ''')
+
+        # the yield ends with success (the caller was switched away from), and the worker has run by the time it ended
+        self.assertEqual((self.var(ql, self.RESULT), self.var(ql, self.RESULT2)), (STATUS_SUCCESS, 6))
 
     def test_terminating_the_process_stops_everything_with_its_exit_status(self):
         ql = self.run_guest(f'''

@@ -174,6 +174,17 @@ class NtInfoTest(unittest.TestCase):
 
         self.assertEqual(self.syscall(NTQUERYSYSTEM, 0, self.OUT, 0x3f, self.RESULT), STATUS_INFO_LENGTH_MISMATCH)
 
+    def test_cpu_information_is_amd64_with_the_processors_of_the_profile(self):
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 1, self.OUT, 12, self.RESULT), STATUS_SUCCESS)
+
+        architecture, level, _, processors, features = struct.unpack('<HHHHI', bytes(self.ql.mem.read(self.OUT, 12)))
+
+        self.assertEqual((architecture, processors), (9, self.ql.os.profile.getint('HARDWARE', 'number_processors')))
+        self.assertTrue(features & 0x10000)    # SSE2, which every x86-64 CPU has
+        self.assertFalse(features & 0x800000)  # XSAVE, which is not emulated
+
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 1, self.OUT, 8, self.RESULT), STATUS_INFO_LENGTH_MISMATCH)
+
     def test_the_time_zone_is_utc(self):
         self.assertEqual(self.syscall(NTQUERYSYSTEM, 102, self.OUT, 432, self.RESULT), STATUS_SUCCESS)
 

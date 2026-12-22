@@ -18,7 +18,9 @@ from qiling.os.windows.const import (
     STATUS_ACCESS_DENIED,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
+    STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_PENDING,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_SUCCESS
 )
@@ -48,6 +50,7 @@ NTENUMERATEKEY   = 0x32
 NTENUMERATEVALUE = 0x13
 NTDELETEKEY      = 0x40
 NTOPENKEYEX      = 0x6a
+NTNOTIFYKEY      = 0x2e
 
 TABLE = {
     NTOPENKEY        : 'NtOpenKey',
@@ -57,7 +60,8 @@ TABLE = {
     NTENUMERATEKEY   : 'NtEnumerateKey',
     NTENUMERATEVALUE : 'NtEnumerateValueKey',
     NTDELETEKEY      : 'NtDeleteKey',
-    NTOPENKEYEX      : 'NtOpenKeyEx'
+    NTOPENKEYEX      : 'NtOpenKeyEx',
+    NTNOTIFYKEY      : 'NtNotifyChangeKey'
 }
 
 REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_DWORD, REG_MULTI_SZ, REG_QWORD = 1, 2, 3, 4, 7, 11
@@ -173,6 +177,17 @@ class NtRegistryTest(unittest.TestCase):
     def test_open_a_key_of_the_hive(self):
         self.assertEqual(self.open(USER_KEY), STATUS_SUCCESS)
         self.assertIsNotNone(self.manager.get(self.key()))
+
+    def test_a_change_notification_is_accepted_and_stays_pending(self):
+        self.assertEqual(self.open(USER_KEY), STATUS_SUCCESS)
+        key = self.key()
+
+        # (Key, Event, Apc, ApcContext, IoStatusBlock, Filter, WatchTree, Buffer, BufferSize, Asynchronous)
+        notify = lambda handle, asynchronous: self.syscall(NTNOTIFYKEY, handle, 0, 0, 0, stack=(self.OUT, 0xf, 1, 0, 0, asynchronous))
+
+        self.assertEqual(notify(key, 1), STATUS_PENDING)
+        self.assertEqual(notify(key, 0), STATUS_NOT_IMPLEMENTED)
+        self.assertEqual(notify(0x4321, 1), STATUS_INVALID_HANDLE)
 
     def test_open_key_ex_opens_like_open_key_and_ignores_its_options(self):
         self.create('\\Registry\\Machine\\Software\\Ex')

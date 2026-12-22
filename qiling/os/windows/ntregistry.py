@@ -30,8 +30,10 @@ from qiling.os.windows.const import (
     STATUS_INVALID_PARAMETER,
     STATUS_KEY_DELETED,
     STATUS_NO_MORE_ENTRIES,
+    STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_OBJECT_TYPE_MISMATCH,
+    STATUS_PENDING,
     STATUS_SUCCESS
 )
 from qiling.os.windows.handle import Handle
@@ -395,6 +397,24 @@ def nt_delete_key(ql: Qiling, args: NtSyscallArgs) -> int:
     return STATUS_SUCCESS
 
 
+def nt_notify_change_key(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtNotifyChangeKey(HANDLE Key, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock,
+    ULONG CompletionFilter, BOOLEAN WatchTree, PVOID Buffer, ULONG BufferSize, BOOLEAN Asynchronous)
+
+    Only the process itself changes the registry, and it is not told about it: an asynchronous request is accepted and stays
+    pending, its event never signaled. A synchronous one would wait for ever, so it is not supported."""
+
+    status, _ = _key_of(ql, args[0])
+
+    if status != STATUS_SUCCESS:
+        return status
+
+    if not args[9] & 0xff:
+        return STATUS_NOT_IMPLEMENTED
+
+    return STATUS_PENDING
+
+
 def register(backend: PythonBackend) -> None:
     backend.register('NtOpenKey')(nt_open_key)
     backend.register('NtOpenKeyEx')(nt_open_key)
@@ -404,3 +424,4 @@ def register(backend: PythonBackend) -> None:
     backend.register('NtEnumerateKey')(nt_enumerate_key)
     backend.register('NtSetValueKey')(nt_set_value_key)
     backend.register('NtDeleteKey')(nt_delete_key)
+    backend.register('NtNotifyChangeKey')(nt_notify_change_key)

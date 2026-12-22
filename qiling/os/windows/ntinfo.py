@@ -46,6 +46,7 @@ FILE_DEVICE_IS_MOUNTED = 0x20
 
 # SYSTEM_INFORMATION_CLASS
 SYSTEM_BASIC_INFORMATION = 0
+SYSTEM_CPU_INFORMATION = 1
 SYSTEM_DYNAMIC_TIME_ZONE_INFORMATION = 102
 
 # a class that only Wine knows
@@ -55,6 +56,12 @@ SYSTEM_WINE_VERSION_INFORMATION = 1000
 # page, allocation granularity, lowest and highest user address, the processors that can be used, how many there are
 SYSTEM_BASIC_INFORMATION_FORMAT = '<IIIIIIQQQQB7x'
 PHYSICAL_PAGES = 0x100000
+
+# SYSTEM_CPU_INFORMATION: architecture (PROCESSOR_ARCHITECTURE_AMD64), level, revision, processors, feature bits (TSC, CMOV,
+# CX8, MMX, X86, FXSR, SSE, SSE2: the ones that Unicorn's CPU has for sure; no XSAVE, which it does not run)
+SYSTEM_CPU_INFORMATION_FORMAT = '<HHHHI'
+PROCESSOR_ARCHITECTURE_AMD64 = 9
+CPU_FEATURES = 0x2 | 0x8 | 0x80 | 0x100 | 0x200 | 0x800 | 0x2000 | 0x10000
 
 # RTL_DYNAMIC_TIME_ZONE_INFORMATION: bias, standard name and date and bias, daylight name and date and bias, the name of
 # the key of the zone, whether dynamic daylight saving is disabled
@@ -124,6 +131,9 @@ def query_system_information(ql: Qiling, args: NtSyscallArgs) -> int:
 
         data = struct.pack(SYSTEM_BASIC_INFORMATION_FORMAT, 0, 156250, 0x1000, PHYSICAL_PAGES, 1, PHYSICAL_PAGES - 1, 0x10000,
                            0x10000, 0x7ffffffeffff, (1 << processors) - 1, processors)
+
+    elif info_class == SYSTEM_CPU_INFORMATION:
+        data = struct.pack(SYSTEM_CPU_INFORMATION_FORMAT, PROCESSOR_ARCHITECTURE_AMD64, 6, 0, ql.os.profile.getint('HARDWARE', 'number_processors'), CPU_FEATURES)
 
     elif info_class == SYSTEM_DYNAMIC_TIME_ZONE_INFORMATION:
         # the machine runs on UTC, with no daylight saving
