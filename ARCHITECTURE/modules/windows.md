@@ -29,11 +29,11 @@ PE parsing belongs to loaders; UEFI and DOS have separate owners.
 | [ntmemory.py](../../qiling/os/windows/ntmemory.py): `NtVirtualMemory`, `memory_of` | NT virtual memory: reserve/commit/decommit/release with per-page protection over `ql.mem`; also keeps the views of sections (`map_view`) |
 | [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile`, `NtFsControlFile` (`FSCTL_GET_OBJECT_ID` only: an id from device and inode) over the rootfs (synchronous only) |
 | [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtOpenKeyEx`, `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
-| [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation` (basic information, UTC time zone), `NtQuerySystemTime`, `NtQueryPerformanceCounter`, `NtQueryInformationToken` (pseudo token handles: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (basic and image information, debug port, execute flags) |
+| [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation` (basic information, UTC time zone), `NtQuerySystemTime`, `NtQueryPerformanceCounter`, `NtQueryInformationToken` and `NtOpenProcessToken[Ex]` (pseudo token handles or an `NtToken` handle: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (basic and image information, debug port, execute flags) |
 | [ntthread.py](../../qiling/os/windows/ntthread.py) | `NtGetNextThread`, `NtCreateThreadEx` (through a factory given to `register`), `NtTerminateThread`, `NtTerminateProcess` (no process: the other threads; the current one: stops with the exit code), `NtSuspendThread`, `NtResumeThread`, `NtQueryInformationThread` (basic, last thread, suspend count) over the `QlWindowsThread` objects of `ql.os.thread_manager` |
 | [ntsync.py](../../qiling/os/windows/ntsync.py): `NtEvent`, `NtMutant`, `NtWait` | `NtCreateEvent`, `NtSetEvent`, `NtResetEvent`, `NtClearEvent`, `NtPulseEvent`, `NtCreateMutant`, `NtReleaseMutant`, `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtDelayExecution`; waits block the thread in the cooperative scheduler |
 | [ntlocale.py](../../qiling/os/windows/ntlocale.py) | Locale: `NtInitializeNlsFiles`, `NtGetNlsSectionPtr` (case map, code pages, normalization, sort keys; each file mapped once, read only), default locale and UI language queries from the profile; tables come from `[WINE] nlsdir` (default `System32`) |
-| [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtQuerySection` (basic, image information): PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
+| [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtQuerySection` (basic, image information): PE images (not relocated, `STATUS_IMAGE_NOT_AT_BASE` tells Wine's loader to do it; per-section protection, registered in `ql.loader.images`) and file/anonymous data |
 | [winehooks.py](../../qiling/os/windows/winehooks.py): `WineApiHooks` | `ql.os.set_api(name, ...)` in Wine mode: address hooks on the exports (by name, not forwarders) of every DLL as it is mapped; CALL replaces the function, ENTER/EXIT watch it (empty `params`) |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecoverage.py](../../examples/scripts/winecoverage.py) | Runs a corpus in shim and Wine mode and tabulates how far each gets (see Wine Mode Coverage) |
@@ -218,15 +218,17 @@ unimplemented API (shim) or syscall (Wine). Measured on 2026-12-22, Wine 10.0 ov
 
 | program | shim | Wine |
 | --- | --- | --- |
-| x8664_hello, cmdln64, x8664_return_main, x8664_file_upx | hello stops at `_initterm`; return_main faults at 0 | run to a normal exit |
-| Fls, argv, api_set_dll_demo, x8664_tls (import `ucrtbase`) | stop at the unimplemented `_initterm_e` after ~6k instructions | fault in Wine's `ucrtbase` `_tolower_l`: the locale table pointer is a sign-extended 32-bit value (`0xfffffffe802b80c0`); `ucrtbase` is mapped at `0x110000` because `vcruntime140` holds its preferred base; cause not found |
+| x8664_hello, cmdln64, x8664_return_main, x8664_file_upx, Fls, argv, x8664_tls | hello stops at `_initterm`, the `ucrtbase` ones at `_initterm_e` after ~6k instructions, return_main faults at 0 | run to a normal exit |
+| api_set_dll_demo | runs (it uses sockets: not repeatable offline) | stops at the unimplemented `NtNotifyChangeKey` |
 | x8664_clipboard_test | faults at `0x20a88` | exit `STATUS_DLL_NOT_FOUND`: `user32` is not in the overlay |
 
-So Wine mode runs 4 of 9 programs to completion (shim mode: stops early or faults in all but two, and its instruction counts
-of a few thousand are the stubs that returned early, not programs that ran), and no program stopped on a missing syscall:
-every run that failed did so for a DLL that is missing (`user32`) or a fault in guest code. The syscalls the 4 programs used are
-all implemented; there is no ranking of missing syscalls to give yet. Only this corpus was measured, so nothing here says how
-Wine mode does on other programs. The script reports the first unimplemented syscall of a run, so a wider corpus gives that list.
+So Wine mode runs 7 of 9 programs to completion; of the other two, one stops on a syscall (`NtNotifyChangeKey`, which is the whole
+ranking of missing syscalls this corpus can give) and one on a DLL that is not in the overlay. Shim instruction counts of a few
+thousand are stubs that returned early, not programs that ran. The first measurement of this table (4 of 9) had four programs
+faulting in `ucrtbase`: `NtMapViewOfSection` relocated an image that was not at its preferred base and Wine's loader relocated it
+again, so its pointers were wrong (fixed; `ntsection.py` leaves the image as in the file). Only this corpus was measured, so
+nothing here says how Wine mode does on other programs. The script reports the first unimplemented syscall of a run, so a wider
+corpus gives a longer list.
 
 ## Known Gaps
 
@@ -236,7 +238,7 @@ Wine's own locks use); thread creation through Wine's ntdll has not been run
 beyond the structure of the thread (no program here creates one). Wine mode has
 **no per-DLL fallback to the shims**: a DLL that Wine's loader cannot find (not in
 the overlay, e.g. `user32`) fails the load with `STATUS_DLL_NOT_FOUND`; the
-fallback is the default mode. It is proven on 4 of the 9 programs of the stock
+fallback is the default mode. It is proven on 7 of the 9 programs of the stock
 rootfs (see Wine Mode Coverage); others will meet syscalls without handlers.
 Full Windows verification requires collected system libraries and registry
 fixtures; Linux checks do not substitute for the Windows CI job. API

@@ -48,6 +48,8 @@ NTQUERYSYSTEM    = 0x36
 NTQUERYTOKEN     = 0x21
 NTQUERYPROCESS   = 0x19
 NTSETPROCESS     = 0x1c
+NTOPENTOKEN      = 0x128
+NTOPENTOKENEX    = 0x129
 NTQUERYTIME      = 0x5a
 NTQUERYCOUNTER   = 0x31
 
@@ -57,6 +59,8 @@ TABLE = {
     NTQUERYTOKEN   : 'NtQueryInformationToken',
     NTQUERYPROCESS : 'NtQueryInformationProcess',
     NTSETPROCESS   : 'NtSetInformationProcess',
+    NTOPENTOKEN    : 'NtOpenProcessToken',
+    NTOPENTOKENEX  : 'NtOpenProcessTokenEx',
     NTQUERYTIME    : 'NtQuerySystemTime',
     NTQUERYCOUNTER : 'NtQueryPerformanceCounter'
 }
@@ -212,6 +216,26 @@ class NtInfoTest(unittest.TestCase):
                 self.assertEqual(sid_pointer, self.OUT + 16)
                 self.assertEqual(bytes(self.ql.mem.read(sid_pointer, len(expected))), expected)
                 self.assertEqual(self.result_length(), 16 + len(expected))
+
+    def test_a_token_that_was_opened_answers_like_the_pseudo_handles(self):
+        handles = []
+
+        for opened in (lambda: self.syscall(NTOPENTOKEN, CURRENT_PROCESS, 8, self.OUT + 0x80), lambda: self.syscall(NTOPENTOKENEX, CURRENT_PROCESS, 8, 0, self.OUT + 0x80)):
+            self.assertEqual(opened(), STATUS_SUCCESS)
+
+            handles.append(self.ql.mem.read_ptr(self.OUT + 0x80, 8))
+
+        for handle in handles:
+            self.assertEqual(self.syscall(NTQUERYTOKEN, handle, TOKEN_ELEVATION, self.OUT, 4, stack=(self.RESULT,)), STATUS_SUCCESS)
+            self.assertEqual(self.ql.mem.read_ptr(self.OUT, 4), 1)
+
+        self.assertEqual(self.syscall(NTOPENTOKEN, 0x4321, 8, self.RESULT), STATUS_INVALID_HANDLE)
+
+        # a handle that is not a token is not accepted
+        other = Handle(obj=object())
+        self.manager.append(other)
+
+        self.assertEqual(self.syscall(NTQUERYTOKEN, other.id, TOKEN_ELEVATION, self.OUT, 4, stack=(self.RESULT,)), STATUS_INVALID_HANDLE)
 
     def test_token_elevation_describes_an_elevated_user(self):
         self.assertEqual(self.query_token(PSEUDO_TOKENS[2], TOKEN_ELEVATION_TYPE), STATUS_SUCCESS)

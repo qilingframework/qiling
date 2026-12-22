@@ -170,7 +170,7 @@ def _map_image(ql: Qiling, section: NtSection, requested: int) -> tuple[int, int
 
             return STATUS_CONFLICTING_ADDRESSES, requested, size
 
-        pe.relocate_image(base)
+        # the image is left as it is in the file: STATUS_IMAGE_NOT_AT_BASE tells the caller (Wine's loader) to relocate it
 
     ql.mem.write(base, bytes(pe.get_memory_mapped_image()))
 

@@ -32,6 +32,7 @@ from qiling.os.windows.const import (
     STATUS_PENDING,
     STATUS_SUCCESS
 )
+from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntfile import NtFile, set_io_status
 from qiling.os.windows.nthandles import is_current_process, lookup_handle
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
@@ -151,10 +152,40 @@ def _sid(text: str) -> bytes:
     return struct.pack('>BB', revision, len(subauthorities)) + authority.to_bytes(6, 'big') + b''.join(struct.pack('<I', value) for value in subauthorities)
 
 
+class NtToken:
+    """What a handle to the token of the process refers to: there is one token, that of the user of the profile"""
+
+
+def _open_process_token(ql: Qiling, process: int, access: int, pointer: int) -> int:
+    if not is_current_process(ql, process):
+        return STATUS_INVALID_HANDLE
+
+    handle = Handle(obj=NtToken(), permissions=access & 0xffffffff)
+    ql.os.handle_manager.append(handle)
+
+    ql.mem.write_ptr(pointer, handle.id, 8)
+
+    return STATUS_SUCCESS
+
+
+def open_process_token(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtOpenProcessToken(HANDLE Process, ACCESS_MASK Access, PHANDLE Token)"""
+
+    return _open_process_token(ql, args[0], args[1], args[2])
+
+
+def open_process_token_ex(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtOpenProcessTokenEx(HANDLE Process, ACCESS_MASK Access, ULONG Attributes, PHANDLE Token)"""
+
+    return _open_process_token(ql, args[0], args[1], args[3])
+
+
 def query_information_token(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtQueryInformationToken(HANDLE Token, TOKEN_INFORMATION_CLASS Class, PVOID Information, ULONG Length, PULONG ReturnLength)"""
 
-    if args[0] not in PSEUDO_TOKEN_HANDLES:
+    handle = lookup_handle(ql, args[0])
+
+    if args[0] not in PSEUDO_TOKEN_HANDLES and not (handle and isinstance(handle.obj, NtToken)):
         return STATUS_INVALID_HANDLE
 
     info_class, buffer, length, return_length = args[1] & 0xffffffff, args[2], args[3] & 0xffffffff, args[4]
@@ -309,3 +340,5 @@ def register(backend: PythonBackend) -> None:
     backend.register('NtSetInformationProcess')(set_information_process)
     backend.register('NtQuerySystemTime')(query_system_time)
     backend.register('NtQueryPerformanceCounter')(query_performance_counter)
+    backend.register('NtOpenProcessToken')(open_process_token)
+    backend.register('NtOpenProcessTokenEx')(open_process_token_ex)

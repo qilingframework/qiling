@@ -192,7 +192,7 @@ class NtSectionTest(unittest.TestCase):
         data = next(s for s in pe.sections if s.Name.startswith(b'.data'))
         self.assertEqual(self.uc_perms(base + data.VirtualAddress), UC_PROT_READ | UC_PROT_WRITE)
 
-    def test_a_relocated_image_has_its_pointers_adjusted(self):
+    def test_an_image_that_is_moved_is_left_for_the_caller_to_relocate(self):
         pe = pefile.PE(self.IMAGE, fast_load=True)
         pe.parse_data_directories()
 
@@ -206,7 +206,9 @@ class NtSectionTest(unittest.TestCase):
         status, base, _ = self.map(section, base=wanted)
 
         self.assertEqual((status, base), (STATUS_IMAGE_NOT_AT_BASE_VALUE, wanted))
-        self.assertEqual(self.ql.mem.read_ptr(base + entry.rva, 8), original - pe.OPTIONAL_HEADER.ImageBase + base)
+        # the pointers are those of the file: Wine's loader applies the relocations on STATUS_IMAGE_NOT_AT_BASE, and doing it here
+        # as well moved them twice
+        self.assertEqual(self.ql.mem.read_ptr(base + entry.rva, 8), original)
 
     def test_an_image_without_relocations_cannot_be_moved(self):
         pe = pefile.PE(self.FIXED_IMAGE, fast_load=True)
