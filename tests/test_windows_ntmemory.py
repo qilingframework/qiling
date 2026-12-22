@@ -141,6 +141,13 @@ class NtMemoryTest(unittest.TestCase):
 
     # NtAllocateVirtualMemory
 
+    def test_nothing_is_mapped_in_the_first_64k_so_that_null_is_never_a_pointer(self):
+        for _ in range(3):
+            status, base, _ = self.allocate(0, 0x10000, MEM_RESERVE, PAGE_NOACCESS)
+
+            self.assertEqual(status, STATUS_SUCCESS)
+            self.assertGreaterEqual(base, 0x10000)
+
     def test_reserve_then_commit(self):
         status, base, size = self.allocate(0, 0x10000, MEM_RESERVE, PAGE_NOACCESS)
 

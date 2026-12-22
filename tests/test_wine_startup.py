@@ -245,6 +245,62 @@ class WineStartupTest(unittest.TestCase):
         self.assertEqual(ql.os.exit_code, 0)
         self.assertIn('NtDeviceIoControlFile', [name for _, name in ql.loader.wine_startup.trace])
 
+    def with_files(self, **files: bytes) -> None:
+        """Put files in the root directory of the rootfs for a test, and take them away after it"""
+
+        for name, data in files.items():
+            path = os.path.join(WINE_ROOTFS, name)
+
+            with open(path, 'wb') as f:
+                f.write(data)
+
+            self.addCleanup(lambda path=path: os.path.exists(path) and os.remove(path))
+
+    def test_find_and_findstr_search_a_file_through_the_file_system(self):
+        self.with_files(**{'qlfind.txt': b'alpha\r\nbeta\r\nGamma alpha\r\n'})
+
+        _, output = self.run_wine_program('find.exe', 'alpha', 'C:\\qlfind.txt')
+        self.assertEqual(output.decode().replace('\r', '').split('\n')[:3], ['', '---------- C:\\QLFIND.TXT', 'alpha'])
+
+        _, output = self.run_wine_program('findstr.exe', '/i', 'GAMMA', 'C:\\qlfind.txt')
+        self.assertEqual(output.strip(), b'Gamma alpha')
+
+    def test_fc_compares_two_files_and_sort_orders_one(self):
+        self.with_files(**{'qlfc1.txt': b'one\r\ntwo\r\nthree\r\n', 'qlfc2.txt': b'one\r\n2\r\nthree\r\n'})
+
+        ql, output = self.run_wine_program('fc.exe', 'C:\\qlfc1.txt', 'C:\\qlfc2.txt')
+
+        self.assertEqual(ql.os.exit_code, 1)
+        self.assertIn(b'two', output)
+        self.assertIn(b'2', output)
+
+        _, output = self.run_wine_program('sort.exe', 'C:\\qlfc1.txt')
+        self.assertEqual(output.split(), [b'one', b'three', b'two'])
+
+    def test_where_looks_in_the_path_and_xcopy_copies_a_file_with_its_time(self):
+        _, output = self.run_wine_program('where.exe', 'kernel32.dll')
+        self.assertEqual(output.strip(), b'C:\\Windows\\System32\\kernel32.dll')
+
+        self.with_files(**{'qlcopy1.txt': b'copy me'})
+        os.utime(os.path.join(WINE_ROOTFS, 'qlcopy1.txt'), (978307200, 978307200))
+        self.addCleanup(lambda: os.path.exists(os.path.join(WINE_ROOTFS, 'qlcopy2.txt')) and os.remove(os.path.join(WINE_ROOTFS, 'qlcopy2.txt')))
+
+        # xcopy asks whether the target is a file or a directory
+        ql, output = self.run_wine_program('xcopy.exe', 'C:\\qlcopy1.txt', 'C:\\qlcopy2.txt', '/y', stdin=b'F\r\n')
+
+        self.assertIn(b'1 file(s) copied', output)
+
+        copy = os.path.join(WINE_ROOTFS, 'qlcopy2.txt')
+
+        self.assertEqual(open(copy, 'rb').read(), b'copy me')
+        self.assertEqual(int(os.stat(copy).st_mtime), 978307200)
+
+    def test_reg_reads_the_registry_the_overlay_made_for_the_prefix(self):
+        _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters', '/v', 'Hostname')
+
+        self.assertIn(b'Hostname', output)
+        self.assertIn(b'REG_SZ', output)
+
     def test_cmd_runs_the_commands_it_reads_from_the_console(self):
         ql, output = self.run_wine_program('cmd.exe', stdin=b'echo hello\r\ndir\r\nexit\r\n')
 

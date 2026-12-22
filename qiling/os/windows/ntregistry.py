@@ -47,6 +47,9 @@ KEY_VALUE_PARTIAL_INFORMATION = 2
 
 # KEY_INFORMATION_CLASS, only the basic one is supported
 KEY_BASIC_INFORMATION = 0
+KEY_FULL_INFORMATION = 2
+KEY_NAME_INFORMATION = 3
+KEY_CACHED_INFORMATION = 4
 
 # dispositions of NtCreateKey
 REG_CREATED_NEW_KEY     = 1
@@ -345,6 +348,52 @@ def nt_enumerate_key(ql: Qiling, args: NtSyscallArgs) -> int:
     return _write_result(ql, args[3], args[4] & 0xffffffff, args[5], struct.pack('<QII', 0, 0, len(encoded)) + encoded, 16)
 
 
+def nt_query_key(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQueryKey(HANDLE Key, KEY_INFORMATION_CLASS Class, PVOID Information, ULONG Length, PULONG ResultLength)
+
+    Basic, full, name and cached information; the last write time is not kept, so it is zero."""
+
+    status, key = _key_of(ql, args[0])
+
+    if key is None:
+        return status
+
+    info_class, buffer, length, result_length = args[1] & 0xffffffff, args[2], args[3] & 0xffffffff, args[4]
+
+    manager = ql.os.registry_manager
+
+    if info_class == KEY_NAME_INFORMATION:
+        encoded = key.nt_name.encode('utf-16le')
+
+        return _write_result(ql, buffer, length, result_length, struct.pack('<I', len(encoded)) + encoded, 4)
+
+    if info_class == KEY_BASIC_INFORMATION:
+        encoded = key.path.rsplit('\\', 1)[-1].encode('utf-16le')
+
+        return _write_result(ql, buffer, length, result_length, struct.pack('<QII', 0, 0, len(encoded)) + encoded, 16)
+
+    if info_class not in (KEY_FULL_INFORMATION, KEY_CACHED_INFORMATION):
+        return STATUS_INVALID_INFO_CLASS
+
+    subkeys = manager.subkey_names(key.path)
+    values = manager.values(key.path)
+
+    longest_subkey = max((len(name) for name in subkeys), default=0) * 2
+    longest_value_name = max((len(name) for name, _, _ in values), default=0) * 2
+    longest_data = max((len(_encode(kind, value)) for _, kind, value in values), default=0)
+
+    if info_class == KEY_FULL_INFORMATION:
+        # last write time, title index, where the class is and how long it is (there is none), counts and the longest of everything
+        data = struct.pack('<QIIIIIIIII', 0, 0, 0x2c, 0, len(subkeys), longest_subkey, 0, len(values), longest_value_name, longest_data)
+
+        return _write_result(ql, buffer, length, result_length, data, len(data))
+
+    encoded = key.path.rsplit('\\', 1)[-1].encode('utf-16le')
+    data = struct.pack('<QIIIIIII', 0, 0, len(subkeys), longest_subkey, len(values), longest_value_name, longest_data, len(encoded)) + encoded
+
+    return _write_result(ql, buffer, length, result_length, data, 36)
+
+
 def nt_set_value_key(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtSetValueKey(HANDLE Key, PUNICODE_STRING ValueName, ULONG TitleIndex, ULONG Type, PVOID Data, ULONG DataSize)"""
 
@@ -425,3 +474,4 @@ def register(backend: PythonBackend) -> None:
     backend.register('NtSetValueKey')(nt_set_value_key)
     backend.register('NtDeleteKey')(nt_delete_key)
     backend.register('NtNotifyChangeKey')(nt_notify_change_key)
+    backend.register('NtQueryKey')(nt_query_key)

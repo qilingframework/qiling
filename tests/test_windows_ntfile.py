@@ -25,6 +25,8 @@ from qiling.os.windows.const import (
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
     STATUS_INVALID_PARAMETER,
+    STATUS_INVALID_DEVICE_REQUEST,
+    STATUS_OBJECT_PATH_NOT_FOUND,
     STATUS_NOT_A_DIRECTORY,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_NAME_COLLISION,
@@ -73,6 +75,9 @@ NTCLOSE      = 0x0f
 NTFSCONTROL  = 0x4c
 NTQUERYDIR   = 0x35
 NTQUERYDIREX = 0x36
+NTQUERYATTR  = 0x3d
+NTQUERYFULL  = 0x13e
+NTSETINFO    = 0x27
 
 TABLE = {
     NTCREATEFILE : 'NtCreateFile',
@@ -83,7 +88,10 @@ TABLE = {
     NTCLOSE      : 'NtClose',
     NTFSCONTROL  : 'NtFsControlFile',
     NTQUERYDIR   : 'NtQueryDirectoryFile',
-    NTQUERYDIREX : 'NtQueryDirectoryFileEx'
+    NTQUERYDIREX : 'NtQueryDirectoryFileEx',
+    NTQUERYATTR  : 'NtQueryAttributesFile',
+    NTQUERYFULL  : 'NtQueryFullAttributesFile',
+    NTSETINFO    : 'NtSetInformationFile'
 }
 
 TEST_DIR = 'C:\\Windows\\Temp\\qlnttest'
@@ -270,6 +278,87 @@ class NtFileTest(unittest.TestCase):
         self.assertEqual(self.create(self.dos('sub'), disposition=FILE_CREATE, options=FILE_DIRECTORY_FILE), STATUS_SUCCESS)
 
         self.assertTrue(os.path.isdir(self.host('sub')))
+
+    # attributes by name, and setting information
+
+    def test_the_attributes_of_a_file_or_directory_are_found_by_name_without_opening_it(self):
+        self.directory()
+
+        for name, attributes, size in (('b.txt', 0x80, 5), ('sub', 0x10, 0)):
+            attrs = self.object_attributes(self.dos(name))
+
+            self.assertEqual(self.syscall(NTQUERYATTR, attrs, self.DATA), STATUS_SUCCESS)
+            self.assertEqual(self.ql.mem.read_ptr(self.DATA + 32, 4), attributes)
+
+            self.assertEqual(self.syscall(NTQUERYFULL, attrs, self.DATA), STATUS_SUCCESS)
+            end_of_file, file_attributes = self.ql.mem.read_ptr(self.DATA + 40, 8), self.ql.mem.read_ptr(self.DATA + 48, 4)
+            self.assertEqual((end_of_file, file_attributes), (size, attributes))
+
+    def test_a_file_that_is_not_there_is_not_found_and_neither_is_the_path(self):
+        self.directory()
+
+        self.assertEqual(self.syscall(NTQUERYATTR, self.object_attributes(self.dos('nothing.txt')), self.DATA), STATUS_OBJECT_NAME_NOT_FOUND)
+        self.assertEqual(self.syscall(NTQUERYATTR, self.object_attributes(self.dos('nodir\\nothing.txt')), self.DATA), STATUS_OBJECT_PATH_NOT_FOUND)
+
+    def set_information(self, handle: int, info_class: int, data: bytes) -> int:
+        self.ql.mem.write(self.DATA, data)
+
+        return self.syscall(NTSETINFO, handle, self.IOSB, self.DATA, len(data), stack=(info_class,))
+
+    def test_the_times_of_a_file_can_be_set_and_zero_leaves_them(self):
+        self.create(self.dos('times.txt'))
+        handle = self.handle()
+        before = os.stat(self.host('times.txt')).st_mtime
+
+        # FILE_BASIC_INFORMATION: creation, access, write, change, attributes; the write time is 2001-01-01
+        written = (978307200 + 11644473600) * 10_000_000
+
+        self.assertEqual(self.set_information(handle, 4, struct.pack('<QQQQI4x', 0, 0, written, 0, 0)), STATUS_SUCCESS)
+        self.assertEqual(int(os.stat(self.host('times.txt')).st_mtime), 978307200)
+
+        self.assertEqual(self.set_information(handle, 4, struct.pack('<QQQQI4x', 0, 0, 0, 0, 0)), STATUS_SUCCESS)
+        self.assertEqual(int(os.stat(self.host('times.txt')).st_mtime), 978307200)
+        self.assertNotEqual(before, 978307200)
+
+    def test_the_position_and_the_end_of_a_file_can_be_set(self):
+        self.create(self.dos('size.txt'))
+        handle = self.handle()
+        self.write(handle, b'0123456789')
+
+        self.assertEqual(self.set_information(handle, 14, struct.pack('<Q', 2)), STATUS_SUCCESS)
+        self.assertEqual(self.read(handle, 3), (STATUS_SUCCESS, b'234'))
+
+        self.assertEqual(self.set_information(handle, 20, struct.pack('<Q', 4)), STATUS_SUCCESS)
+        self.assertEqual(os.path.getsize(self.host('size.txt')), 4)
+
+        # a file that is open for reading only cannot be cut
+        self.assertEqual(self.open(self.dos('size.txt')), STATUS_SUCCESS)
+        self.assertEqual(self.set_information(self.handle(), 20, struct.pack('<Q', 1)), STATUS_ACCESS_DENIED)
+
+    def test_a_file_marked_for_deletion_goes_when_its_handle_is_closed(self):
+        self.create(self.dos('doomed.txt'))
+        handle = self.handle()
+
+        self.assertEqual(self.set_information(handle, 13, b'\x01'), STATUS_SUCCESS)
+        self.assertTrue(os.path.exists(self.host('doomed.txt')))
+
+        self.assertEqual(self.syscall(NTCLOSE, handle), STATUS_SUCCESS)
+        self.assertFalse(os.path.exists(self.host('doomed.txt')))
+
+    def test_other_classes_and_short_buffers_are_refused(self):
+        self.create(self.dos('x.txt'))
+
+        self.assertEqual(self.set_information(self.handle(), 10, b'\x00' * 32), STATUS_NOT_IMPLEMENTED)
+        self.assertEqual(self.set_information(self.handle(), 14, b'\x00' * 4), STATUS_INFO_LENGTH_MISMATCH)
+
+        console = self.add_standard_stream()
+        self.assertEqual(self.set_information(console, 14, struct.pack('<Q', 0)), STATUS_INVALID_DEVICE_REQUEST)
+
+    def add_standard_stream(self) -> int:
+        handle = Handle(obj=NtStandardStream(self.ql, 'stdout', False))
+        self.manager.append(handle)
+
+        return handle.id
 
     # directories
 

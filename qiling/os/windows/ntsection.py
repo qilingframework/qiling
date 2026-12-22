@@ -128,7 +128,11 @@ def nt_create_section(ql: Qiling, args: NtSyscallArgs) -> int:
         section = NtSection(file.host_path, True, pe.OPTIONAL_HEADER.SizeOfImage, protect)
 
     else:
-        size = ql.mem.read_ptr(size_ptr, 8) if size_ptr else (os.path.getsize(file.host_path) if file else 0)
+        size = ql.mem.read_ptr(size_ptr, 8) if size_ptr else 0
+
+        # no size, or none given, is the size of the file
+        if size == 0 and file:
+            size = os.path.getsize(file.host_path)
 
         if size == 0:
             return STATUS_INVALID_PARAMETER

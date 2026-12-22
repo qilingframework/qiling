@@ -51,6 +51,7 @@ NTENUMERATEVALUE = 0x13
 NTDELETEKEY      = 0x40
 NTOPENKEYEX      = 0x6a
 NTNOTIFYKEY      = 0x2e
+NTQUERYKEY       = 0x16
 
 TABLE = {
     NTOPENKEY        : 'NtOpenKey',
@@ -61,7 +62,8 @@ TABLE = {
     NTENUMERATEVALUE : 'NtEnumerateValueKey',
     NTDELETEKEY      : 'NtDeleteKey',
     NTOPENKEYEX      : 'NtOpenKeyEx',
-    NTNOTIFYKEY      : 'NtNotifyChangeKey'
+    NTNOTIFYKEY      : 'NtNotifyChangeKey',
+    NTQUERYKEY       : 'NtQueryKey'
 }
 
 REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_DWORD, REG_MULTI_SZ, REG_QWORD = 1, 2, 3, 4, 7, 11
@@ -327,6 +329,49 @@ class NtRegistryTest(unittest.TestCase):
         plain = Handle(obj='not a key')
         self.manager.append(plain)
         self.assertEqual(self.query_value(plain.id, 'Name'), STATUS_OBJECT_TYPE_MISMATCH)
+
+    # information about a key
+
+    def query_key(self, key: int, info_class: int, length: int = 0x200) -> int:
+        return self.syscall(NTQUERYKEY, key, info_class, self.OUT, length, stack=(self.RESULT,))
+
+    def test_the_information_of_a_key_counts_its_subkeys_and_values(self):
+        key = self.new_key()
+        self.create('child_a', root=key)
+        self.create('longer_child', root=key)
+        self.set_value(key, 'first', REG_SZ, 'one'.encode('utf-16le') + b'\x00\x00')
+        self.set_value(key, 'second_value', REG_BINARY, b'\x01\x02\x03')
+
+        # full: last write, title, class offset and length, subkeys, the longest name, the longest class, values, the longest name of a value and its data
+        self.assertEqual(self.query_key(key, 2), STATUS_SUCCESS)
+        full = struct.unpack('<QIIIIIIIII', bytes(self.ql.mem.read(self.OUT, 44)))
+
+        self.assertEqual(full[4:], (2, len('longer_child') * 2, 0, 2, len('second_value') * 2, 8))
+
+        # cached: the same counts and the name of the key
+        self.assertEqual(self.query_key(key, 4), STATUS_SUCCESS)
+        cached = struct.unpack('<QIIIIIII', bytes(self.ql.mem.read(self.OUT, 36)))
+
+        self.assertEqual(cached[2:7], (2, len('longer_child') * 2, 2, len('second_value') * 2, 8))
+        self.assertEqual(bytes(self.ql.mem.read(self.OUT + 36, cached[7])).decode('utf-16le'), OWN.rsplit('\\', 1)[-1])
+
+    def test_the_name_of_a_key_is_its_nt_name_and_basic_information_has_the_last_component(self):
+        key = self.new_key()
+
+        self.assertEqual(self.query_key(key, 3), STATUS_SUCCESS)
+        length = self.ql.mem.read_ptr(self.OUT, 4)
+        self.assertEqual(bytes(self.ql.mem.read(self.OUT + 4, length)).decode('utf-16le').casefold(), OWN.casefold())
+
+        self.assertEqual(self.query_key(key, 0), STATUS_SUCCESS)
+        self.assertEqual(self.key_name(), OWN.rsplit('\\', 1)[-1])
+
+    def test_a_key_query_reports_small_buffers_and_bad_requests(self):
+        key = self.new_key()
+
+        self.assertEqual(self.query_key(key, 2, length=8), STATUS_BUFFER_TOO_SMALL)
+        self.assertEqual(self.query_key(key, 3, length=6), STATUS_BUFFER_OVERFLOW)
+        self.assertEqual(self.query_key(key, 0x7f), STATUS_INVALID_INFO_CLASS)
+        self.assertEqual(self.query_key(0x1234, 2), STATUS_INVALID_HANDLE)
 
     # enumeration
 

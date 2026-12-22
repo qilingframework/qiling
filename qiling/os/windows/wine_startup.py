@@ -433,7 +433,32 @@ class WineStartup:
         cmdline = self.loader.cmdline.rstrip(b'\x00').decode()
         curdir = os.profile.get('MISC', 'current_path')
 
-        env = {'SystemRoot': os.windir, 'SystemDrive': os.profile.get('PATH', 'systemdrive')}
+        # what a Windows session has in its environment, which programs and the C runtime look for
+        drive = os.profile.get('PATH', 'systemdrive').rstrip('\\')
+
+        env = {
+            'ALLUSERSPROFILE': ntpath.join(drive, 'ProgramData'),
+            'APPDATA': ntpath.join(os.userprofile, 'AppData', 'Roaming'),
+            'COMPUTERNAME': os.profile.get('SYSTEM', 'computername').upper(),
+            'ComSpec': ntpath.join(os.winsys, 'cmd.exe'),
+            'HOMEDRIVE': drive,
+            'HOMEPATH': os.userprofile[len(drive):],
+            'LOCALAPPDATA': ntpath.join(os.userprofile, 'AppData', 'Local'),
+            'NUMBER_OF_PROCESSORS': os.profile.get('HARDWARE', 'number_processors'),
+            'OS': 'Windows_NT',
+            'Path': f'{os.winsys};{os.windir}',
+            'PATHEXT': '.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC',
+            'PROCESSOR_ARCHITECTURE': 'AMD64',
+            'ProgramData': ntpath.join(drive, 'ProgramData'),
+            'ProgramFiles': ntpath.join(drive, 'Program Files'),
+            'SystemDrive': drive,
+            'SystemRoot': os.windir,
+            'TEMP': ntpath.join(os.windir, 'Temp'),
+            'TMP': ntpath.join(os.windir, 'Temp'),
+            'USERNAME': os.username,
+            'USERPROFILE': os.userprofile,
+            'windir': os.windir
+        }
         env.update({str(key): str(value) for key, value in ql.env.items()})
         environment = ''.join(f'{key}={value}\x00' for key, value in env.items()) + '\x00'
 

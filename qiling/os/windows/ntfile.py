@@ -15,6 +15,7 @@ import ntpath
 import os
 import struct
 
+from stat import S_ISDIR as _S_ISDIR
 from typing import Optional
 
 from qiling import Qiling
@@ -82,6 +83,9 @@ FILE_USE_FILE_POINTER_POSITION  = -2
 FILE_BASIC_INFORMATION    = 4
 FILE_STANDARD_INFORMATION = 5
 FILE_POSITION_INFORMATION = 14
+FILE_DISPOSITION_INFORMATION = 13
+FILE_ALLOCATION_INFORMATION = 19
+FILE_END_OF_FILE_INFORMATION = 20
 
 # the classes of NtQueryDirectoryFile that are answered
 FILE_DIRECTORY_INFORMATION          = 1
@@ -124,6 +128,7 @@ class NtFile(NtCloseable):
 
         # the enumeration of a directory handle: what is left to return, and the pattern of the first call
         self.listing: Optional[list] = None
+        self.delete_on_close = False
         self.pattern = '*'
 
     @property
@@ -133,6 +138,12 @@ class NtFile(NtCloseable):
     def close(self) -> None:
         if self.file is not None:
             self.file.close()
+
+        if self.delete_on_close:
+            try:
+                (os.rmdir if self.directory else os.remove)(self.host_path)
+            except OSError:
+                pass
 
 
 class NtStandardStream(NtFile):
@@ -434,6 +445,70 @@ def nt_query_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
     return set_io_status(ql, iosb, STATUS_SUCCESS, len(data))
 
 
+def nt_set_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtSetInformationFile(HANDLE File, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS Class)
+
+    Times (basic information), the position, the end of the file and its allocation, and delete on close; not renames."""
+
+    iosb, buffer, length, info_class = args[1], args[2], args[3] & 0xffffffff, args[4] & 0xffffffff
+
+    handle = _file_of(ql, args[0])
+
+    if handle is None:
+        return set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
+
+    file = handle.obj
+
+    if not isinstance(file, NtFile):
+        return set_io_status(ql, iosb, STATUS_OBJECT_TYPE_MISMATCH)
+
+    if isinstance(file, NtStandardStream):
+        return set_io_status(ql, iosb, STATUS_INVALID_DEVICE_REQUEST)
+
+    sizes = {FILE_BASIC_INFORMATION: 40, FILE_POSITION_INFORMATION: 8, FILE_END_OF_FILE_INFORMATION: 8, FILE_ALLOCATION_INFORMATION: 8, FILE_DISPOSITION_INFORMATION: 1}
+
+    if info_class not in sizes:
+        ql.log.warning(f'setting file information class {info_class} is not implemented')
+
+        return set_io_status(ql, iosb, STATUS_NOT_IMPLEMENTED)
+
+    if length < sizes[info_class]:
+        return set_io_status(ql, iosb, STATUS_INFO_LENGTH_MISMATCH)
+
+    data = bytes(ql.mem.read(buffer, sizes[info_class]))
+
+    if info_class == FILE_BASIC_INFORMATION:
+        _, accessed, written, _, _ = struct.unpack('<QQQQI', data[:36])
+
+        # zero leaves a time as it is
+        if accessed or written:
+            stat = os.stat(file.host_path)
+
+            def seconds(filetime: int, current: float) -> float:
+                return (filetime / 10_000_000 - FILETIME_UNIX_EPOCH_SECONDS) if filetime else current
+
+            os.utime(file.host_path, (seconds(accessed, stat.st_atime), seconds(written, stat.st_mtime)))
+
+    elif info_class == FILE_POSITION_INFORMATION:
+        if file.directory:
+            return set_io_status(ql, iosb, STATUS_INVALID_DEVICE_REQUEST)
+
+        file.file.seek(struct.unpack('<Q', data)[0])
+
+    elif info_class == FILE_END_OF_FILE_INFORMATION:
+        if file.directory or not file.writable:
+            return set_io_status(ql, iosb, STATUS_ACCESS_DENIED)
+
+        file.file.truncate(struct.unpack('<Q', data)[0])
+
+    elif info_class == FILE_DISPOSITION_INFORMATION:
+        file.delete_on_close = bool(data[0])
+
+    # the allocation of a file is not kept apart from its size
+
+    return set_io_status(ql, iosb, STATUS_SUCCESS)
+
+
 def nt_fs_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtFsControlFile(HANDLE File, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock,
     ULONG FsControlCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength)
@@ -470,6 +545,59 @@ def nt_fs_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
     ql.mem.write(output, struct.pack('<QQ', stat.st_ino, stat.st_dev).ljust(OBJECT_ID_BUFFER_SIZE, b'\x00'))
 
     return set_io_status(ql, iosb, STATUS_SUCCESS, OBJECT_ID_BUFFER_SIZE)
+
+
+def _attributes_of(ql: Qiling, attributes: int) -> tuple[int, Optional[os.stat_result]]:
+    """Find the file that OBJECT_ATTRIBUTES name, without opening it: returns (status, stat)"""
+
+    status, dos_path = _resolve(ql, attributes)
+
+    if dos_path is None:
+        return status, None
+
+    found = _find_host_path(ql, dos_path)
+
+    if found is None:
+        return STATUS_OBJECT_PATH_NOT_FOUND, None
+
+    host, exists, parent_exists = found
+
+    if not exists:
+        return (STATUS_OBJECT_NAME_NOT_FOUND if parent_exists else STATUS_OBJECT_PATH_NOT_FOUND), None
+
+    return STATUS_SUCCESS, os.stat(host)
+
+
+def nt_query_attributes_file(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQueryAttributesFile(POBJECT_ATTRIBUTES ObjectAttributes, PFILE_BASIC_INFORMATION FileInformation)"""
+
+    status, stat = _attributes_of(ql, args[0])
+
+    if stat is None:
+        return status
+
+    attributes = FILE_ATTRIBUTE_DIRECTORY if _S_ISDIR(stat.st_mode) else FILE_ATTRIBUTE_NORMAL
+
+    ql.mem.write(args[1], struct.pack('<QQQQI4x', _filetime(stat.st_ctime), _filetime(stat.st_atime), _filetime(stat.st_mtime), _filetime(stat.st_ctime), attributes))
+
+    return STATUS_SUCCESS
+
+
+def nt_query_full_attributes_file(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtQueryFullAttributesFile(POBJECT_ATTRIBUTES ObjectAttributes, PFILE_NETWORK_OPEN_INFORMATION FileInformation)"""
+
+    status, stat = _attributes_of(ql, args[0])
+
+    if stat is None:
+        return status
+
+    directory = _S_ISDIR(stat.st_mode)
+    size = 0 if directory else stat.st_size
+
+    ql.mem.write(args[1], struct.pack('<QQQQQQI4x', _filetime(stat.st_ctime), _filetime(stat.st_atime), _filetime(stat.st_mtime), _filetime(stat.st_ctime),
+                                      (size + 0xfff) & ~0xfff, size, FILE_ATTRIBUTE_DIRECTORY if directory else FILE_ATTRIBUTE_NORMAL))
+
+    return STATUS_SUCCESS
 
 
 def _dos_match(pattern: str, name: str) -> bool:
@@ -600,6 +728,9 @@ def nt_query_directory_file_ex(ql: Qiling, args: NtSyscallArgs) -> int:
 
 
 def register(backend: PythonBackend) -> None:
+    backend.register('NtSetInformationFile')(nt_set_information_file)
+    backend.register('NtQueryAttributesFile')(nt_query_attributes_file)
+    backend.register('NtQueryFullAttributesFile')(nt_query_full_attributes_file)
     backend.register('NtQueryDirectoryFile')(nt_query_directory_file)
     backend.register('NtQueryDirectoryFileEx')(nt_query_directory_file_ex)
     backend.register('NtCreateFile')(nt_create_file)

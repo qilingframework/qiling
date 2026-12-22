@@ -293,6 +293,15 @@ class NtSectionTest(unittest.TestCase):
         self.assertEqual(bytes(self.ql.mem.read(base, 0x3000)), b'\x00' * 0x3000)
         self.assertEqual(self.uc_perms(base), UC_PROT_READ | UC_PROT_WRITE)
 
+    def test_a_data_section_of_a_file_with_no_size_or_a_size_of_zero_is_as_big_as_the_file(self):
+        size = os.path.getsize(self.IMAGE)
+
+        for given in (None, 0):
+            status, section = self.create_section(SEC_COMMIT, PAGE_READONLY, file=self.file_handle(self.IMAGE), size=given)
+
+            self.assertEqual(status, STATUS_SUCCESS, given)
+            self.assertEqual(self.map(section)[2], self.ql.mem.align_up(size), given)
+
     def test_a_section_without_a_file_needs_a_size(self):
         self.assertEqual(self.create_section(SEC_COMMIT, PAGE_READWRITE)[0], STATUS_INVALID_PARAMETER)
 

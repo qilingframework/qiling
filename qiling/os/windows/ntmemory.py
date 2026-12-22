@@ -57,6 +57,9 @@ from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 PAGE_SIZE = 0x1000
 ALLOCATION_GRANULARITY = 0x10000
 
+# the lowest address that a program may be given: the first 64 KB are never mapped, so that a null pointer is one
+LOWEST_USER_ADDRESS = 0x10000
+
 MEMORY_BASIC_INFORMATION_CLASS = 0
 MEMORY_BASIC_INFORMATION_SIZE = 0x30
 
@@ -193,7 +196,7 @@ class NtVirtualMemory:
 
         else:
             try:
-                base = self.ql.mem.find_free_space(size, align=ALLOCATION_GRANULARITY)
+                base = self.ql.mem.find_free_space(size, minaddr=LOWEST_USER_ADDRESS, align=ALLOCATION_GRANULARITY)
             except QlOutOfMemory:
                 return STATUS_NO_MEMORY, None
 
@@ -249,7 +252,7 @@ class NtVirtualMemory:
                 end = ql.mem.align_up(size, PAGE_SIZE)
 
                 try:
-                    start = ql.mem.find_free_space(end, align=ALLOCATION_GRANULARITY)
+                    start = ql.mem.find_free_space(end, minaddr=LOWEST_USER_ADDRESS, align=ALLOCATION_GRANULARITY)
                 except QlOutOfMemory:
                     return STATUS_NO_MEMORY, base, size
 
