@@ -35,6 +35,7 @@ to loaders; UEFI and DOS have separate owners.
 | [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtQuerySection` (basic, image information): PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
 | [winehooks.py](../../qiling/os/windows/winehooks.py): `WineApiHooks` | `ql.os.set_api(name, ...)` in Wine mode: address hooks on the exports (by name, not forwarders) of every DLL as it is mapped; CALL replaces the function, ENTER/EXIT watch it (empty `params`) |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
+| [winecoverage.py](../../examples/scripts/winecoverage.py) | Runs a corpus in shim and Wine mode and tabulates how far each gets (see Wine Mode Coverage) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
 | [thread.py](../../qiling/os/windows/thread.py): `QlWindowsThread`, `QlWindowsThreadManagement` | Cooperative scheduler: round robin on a code hook, waits, suspend counts, `leave()` to switch threads from inside a syscall |
@@ -193,7 +194,7 @@ Windows CI prerequisites. See [tooling](cli-build.md) for fixture preparation.
 Wine's PE DLLs are not shipped (LGPL, large). `winecollector.py --wine-dir <dir
 holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--nls-dir
 <dir of the *.nls files>] [--expect <manifest>]` replaces `ntdll`, `kernelbase`,
-`kernel32`, `msvcrt` and `apisetschema` (and copies the nls files) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
+`kernel32`, `msvcrt`, `ucrtbase`, `vcruntime140` and `apisetschema` (and copies the nls files) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
 `<rootfs>/Windows/wine-overlay.json`. It verifies everything before touching
 the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
 shared fixture checkout, so the overlay stays out of git. `--expect` pins the
@@ -202,6 +203,24 @@ Tests: `python -m unittest test_winecollector` from `tests/`; the Wine-mode
 tests in `test_wine_startup.py` need `QL_WINE_ROOTFS` set to a rootfs copy with
 the overlay and skip otherwise. Run tests from `tests/` with `PYTHONPATH=..`, or
 an installed `qiling` shadows the checkout.
+
+## Wine Mode Coverage
+
+`examples/scripts/winecoverage.py --rootfs <stock rootfs> --wine-rootfs <overlay copy> [--corpus <dir>]` runs each `.exe` of
+`<rootfs>/bin` in both modes (subprocess, timeout) and prints a table: state, instructions executed, exit code and the first
+unimplemented API (shim) or syscall (Wine). Measured on 2026-12-22, Wine 10.0 overlay, the 9 programs of the stock rootfs:
+
+| program | shim | Wine |
+| --- | --- | --- |
+| x8664_hello, cmdln64, x8664_return_main, x8664_file_upx | hello stops at `_initterm`; return_main faults at 0 | run to a normal exit |
+| Fls, argv, api_set_dll_demo, x8664_tls (import `ucrtbase`) | stop at the unimplemented `_initterm_e` after ~6k instructions | fault in Wine's `ucrtbase` `_tolower_l`: the locale table pointer is a sign-extended 32-bit value (`0xfffffffe802b80c0`); `ucrtbase` is mapped at `0x110000` because `vcruntime140` holds its preferred base; cause not found |
+| x8664_clipboard_test | faults at `0x20a88` | exit `STATUS_DLL_NOT_FOUND`: `user32` is not in the overlay |
+
+So Wine mode runs 4 of 9 programs to completion (shim mode: stops early or faults in all but two, and its instruction counts
+of a few thousand are the stubs that returned early, not programs that ran), and no program stopped on a missing syscall:
+every run that failed did so for a DLL that is missing (`user32`) or a fault in guest code. The syscalls the 4 programs used are
+all implemented; there is no ranking of missing syscalls to give yet. Only this corpus was measured, so nothing here says how
+Wine mode does on other programs. The script reports the first unimplemented syscall of a run, so a wider corpus gives that list.
 
 ## Known Gaps
 

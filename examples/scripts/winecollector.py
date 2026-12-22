@@ -29,7 +29,7 @@ import sys
 
 from typing import Iterable, Mapping, Optional
 
-DEFAULT_DLLS = ('ntdll.dll', 'kernelbase.dll', 'kernel32.dll', 'msvcrt.dll', 'apisetschema.dll')
+DEFAULT_DLLS = ('ntdll.dll', 'kernelbase.dll', 'kernel32.dll', 'msvcrt.dll', 'ucrtbase.dll', 'vcruntime140.dll', 'apisetschema.dll')
 
 MANIFEST_NAME = 'wine-overlay.json'
 
