@@ -126,6 +126,24 @@ class NtSyscallTest(unittest.TestCase):
 
         self.assertEqual(self.ql.arch.regs.rip, 0x402000)
 
+    def test_the_trace_logs_the_call_and_its_status_and_is_off_by_default(self):
+        @self.backend.register('NtClose')
+        def handler(ql, args):
+            return STATUS_INVALID_HANDLE
+
+        with self.assertNoLogs(self.ql.log, level='INFO'):
+            self.syscall(NTCLOSE, 0x1234)
+
+        self.dispatcher.trace = True
+
+        with self.assertLogs(self.ql.log, level='INFO') as logs:
+            self.syscall(NTCLOSE, 0x1234, 0x5)
+
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn('NtClose', logs.output[0])
+        self.assertIn('(0x1234, 0x5, 0x', logs.output[0])
+        self.assertIn('-> 0xc0000008', logs.output[1])
+
     def test_handler_receives_the_emulator(self):
         received = []
 

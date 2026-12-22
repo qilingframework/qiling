@@ -33,6 +33,7 @@ to loaders; UEFI and DOS have separate owners.
 | [ntsync.py](../../qiling/os/windows/ntsync.py): `NtEvent`, `NtMutant`, `NtWait` | `NtCreateEvent`, `NtSetEvent`, `NtResetEvent`, `NtClearEvent`, `NtPulseEvent`, `NtCreateMutant`, `NtReleaseMutant`, `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtDelayExecution`; waits block the thread in the cooperative scheduler |
 | [ntlocale.py](../../qiling/os/windows/ntlocale.py) | Locale: `NtInitializeNlsFiles`, `NtGetNlsSectionPtr` (case map, code pages, normalization, sort keys; each file mapped once, read only), default locale and UI language queries from the profile; tables come from `[WINE] nlsdir` (default `System32`) |
 | [ntsection.py](../../qiling/os/windows/ntsection.py): `NtSection` | `NtCreateSection`, `NtMapViewOfSection`, `NtUnmapViewOfSection`, `NtQuerySection` (basic, image information): PE images (relocated, per-section protection, registered in `ql.loader.images`) and file/anonymous data |
+| [winehooks.py](../../qiling/os/windows/winehooks.py): `WineApiHooks` | `ql.os.set_api(name, ...)` in Wine mode: address hooks on the exports (by name, not forwarders) of every DLL as it is mapped; CALL replaces the function, ENTER/EXIT watch it (empty `params`) |
 | [wine_startup.py](../../qiling/os/windows/wine_startup.py): `WineStartup`, `unix_call`, `nt_continue` | Experimental Wine mode: plays Wine's unix-side ntdll (publishes ntdll's dispatcher slots, answers its 8 unix calls, builds process parameters and the start CONTEXT, starts `LdrInitializeThunk`) |
 | [winecollector.py](../../examples/scripts/winecollector.py), [wine-10.0-debian.json](../../examples/scripts/wine-10.0-debian.json) | Overlay Wine's builtin x86-64 PE DLLs onto a rootfs copy; pinned SHA-256 manifest for Debian `libwine` 10.0~repack-6 |
 | [ntsyscall.py](../../qiling/os/windows/ntsyscall.py): `NtSyscallDispatcher`, `NtSyscallTable`, `PythonBackend` | NT syscall seam: decodes syscall number/arguments, dispatches to a backend, returns NTSTATUS in rax; enabled per run with `QlOsWindows.enable_nt_syscalls` |
@@ -125,6 +126,16 @@ implementation. No universal Windows fixture compiler version is declared.
   `syscall` after the hook, so a handler may set `rip` as it means it; a handler
   that returns no status (every register set) is always compensated, even if it
   lands on the same address.
+- API hooks in Wine mode (`winehooks.py`): ntsection (and `prepare` for ntdll) tell
+  `ql.os.nt_image_listeners` about the named, non-forwarded exports of each image
+  that is mapped, and `WineApiHooks` puts address hooks on those that
+  `ql.os.user_defined_api` names, so `set_api` must come before the run. CALL
+  handlers get the shim signature `(ql, address, name)` (a `winsdkapi` one reads
+  its parameters and returns by itself); ENTER and EXIT cannot know the
+  prototype (empty `params`, the return value of EXIT is rax). Two live
+  calls of one function share their EXIT hooks. `[WINE] trace_syscalls = true`
+  (or `dispatcher.trace`) logs each syscall with its name, first four
+  arguments and status at info level.
 - Threads (`thread.py`, `ntthread.py`, `ntsync.py`): one thread runs at a time and
   every `QlWindowsThread` carries its registers, including `gsbase`, which is the
   address of its TEB; threads made by NT syscalls have a TEB of their own, the

@@ -29,6 +29,7 @@ from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE
 from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
 from qiling.os.windows.thread import QlWindowsThread
+from qiling.os.windows.winehooks import WineApiHooks
 
 UNIX_CALL_LOAD_SO_DLL           = 0
 UNIX_CALL_UNWIND_BUILTIN_DLL    = 1
@@ -357,7 +358,13 @@ class WineStartup:
         ntsync.register(self.backend)
         ntthread.register(self.backend, self.create_thread)
 
-        ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
+        dispatcher = ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
+        dispatcher.trace = ql.os.profile.getboolean('WINE', 'trace_syscalls', fallback=False)
+
+        # the api hooks of the user go on the exports of every dll as it is mapped, ntdll's own included
+        hooks = WineApiHooks(ql)
+        ql.os.nt_image_listeners = [hooks.on_image]
+        hooks.on_image({name.decode(): address for name, address in ntdll.items() if isinstance(name, bytes)})
 
         entry = ntdll[b'LdrInitializeThunk']
 

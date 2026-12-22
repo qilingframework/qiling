@@ -104,13 +104,25 @@ class NtSyscallDispatcher:
         self.table = table
         self.backend = backend
 
+        # log every syscall with its name, its first four arguments and its status
+        self.trace = False
+
     def __call__(self, ql: Qiling) -> None:
         number = ql.arch.regs.eax
         name = self.table.name(number)
 
         rip = ql.arch.regs.rip
 
-        status = self.backend.dispatch(ql, number, name, NtSyscallArgs(ql))
+        args = NtSyscallArgs(ql)
+
+        if self.trace:
+            arguments = ', '.join(f'{args[i]:#x}' for i in range(len(ARG_REGS)))
+            ql.log.info(f'NT syscall {name or "<unknown>"} ({number:#x}) ({arguments})')
+
+        status = self.backend.dispatch(ql, number, name, args)
+
+        if self.trace:
+            ql.log.info(f'NT syscall {name or "<unknown>"} ({number:#x}) -> ' + ('no status' if status is None else f'{status & 0xffffffff:#010x}'))
 
         # a handler that continues somewhere else sets rip to where it wants to be; make up for
         # unicorn skipping the syscall instruction afterwards. one that has set every register

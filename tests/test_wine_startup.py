@@ -11,8 +11,10 @@ import unittest
 sys.path.append("..")
 
 from qiling import Qiling
-from qiling.const import QL_VERBOSE
+from qiling.const import QL_INTERCEPT, QL_VERBOSE
 from qiling.extensions.pipe import SimpleOutStream
+from qiling.os.windows.api import LPCSTR
+from qiling.os.windows.fncc import MS64, winsdkapi
 from qiling.os.windows.wine_startup import TEB_SIZE, WineStartup
 
 # a copy of the x8664_windows rootfs with Wine's DLLs and nls files overlaid, see examples/scripts/winecollector.py (--nls-dir)
@@ -139,6 +141,57 @@ class WineStartupTest(unittest.TestCase):
         for name in ('ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'msvcrt.dll'):
             self.assertIn(name, images)
             self.assertTrue(all(ql.mem.is_mapped(address, 1) for address in (images[name].base, images[name].end - 1)), name)
+
+    def test_a_hook_on_an_export_by_name_replaces_the_function(self):
+        ql = self.make_ql(profile=WINE_PROFILE)
+        ql.os.stdout = SimpleOutStream(1)
+
+        seen = []
+
+        @winsdkapi(cc=MS64, params={'text': LPCSTR})
+        def puts(ql, address, params):
+            seen.append(params['text'])
+
+            return 1
+
+        ql.os.set_api('puts', puts)
+
+        ql.run(timeout=90_000_000)
+
+        # the program's own puts never ran: the hook did, and nothing was written
+        self.assertEqual(seen, ['Hello world!'])
+        self.assertEqual(ql.os.stdout.read(), b'')
+        self.assertEqual(ql.os.exit_code, 0)
+
+    def test_enter_and_exit_hooks_watch_the_real_function(self):
+        ql = self.make_ql(profile=WINE_PROFILE)
+        ql.os.stdout = SimpleOutStream(1)
+
+        events = []
+
+        ql.os.set_api('puts', lambda ql, address, params: events.append(('enter', params, bytes(ql.mem.read(ql.arch.regs.rcx, 12)))), QL_INTERCEPT.ENTER)
+        ql.os.set_api('puts', lambda ql, address, params, retval: events.append(('exit', retval)), QL_INTERCEPT.EXIT)
+
+        ql.run(timeout=90_000_000)
+
+        self.assertEqual([event[0] for event in events], ['enter', 'exit'])
+        self.assertEqual(events[0][1:], ({}, b'Hello world!'))
+
+        # the function did its work
+        self.assertEqual(ql.os.stdout.read(), b'Hello world!\r\n')
+
+    def test_the_syscall_trace_logs_names_arguments_and_status(self):
+        ql = self.make_ql(profile={'WINE': {'enabled': 'true', 'trace_syscalls': 'true'}})
+        ql.os.stdout = SimpleOutStream(1)
+
+        with self.assertLogs(ql.log, level='INFO') as logs:
+            ql.run(timeout=90_000_000)
+
+        lines = [line for line in logs.output if 'NT syscall' in line]
+
+        self.assertTrue(any('NtWriteFile' in line and '(0x' in line for line in lines))
+        self.assertTrue(any('NtMapViewOfSection' in line and '-> 0x00000000' in line for line in lines))
+        self.assertTrue(any('NtContinue' in line and 'no status' in line for line in lines))
 
     def test_the_ldr_list_of_the_process_has_the_modules_that_ntdll_loaded(self):
         ql = self.make_ql(profile=WINE_PROFILE)

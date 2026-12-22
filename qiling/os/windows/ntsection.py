@@ -183,6 +183,12 @@ def _map_image(ql: Qiling, section: NtSection, requested: int) -> tuple[int, int
     if hasattr(ql.loader, 'images'):
         ql.loader.images.append(Image(base, base + size, os.path.abspath(section.host_path)))
 
+    # whoever wants to know about the exports of the images that get mapped (api hooks)
+    exports = {symbol.name.decode(): base + symbol.address for symbol in getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ()) if symbol.name and not symbol.forwarder}
+
+    for listener in getattr(ql.os, 'nt_image_listeners', ()):
+        listener(exports)
+
     return (STATUS_SUCCESS if base == preferred else STATUS_IMAGE_NOT_AT_BASE), base, size
 
 

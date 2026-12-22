@@ -32,6 +32,8 @@ entry_point = 0x1000000
 enabled = false
 # where the nls tables of wine (locale.nls, c_1252.nls...) are looked up
 nlsdir = C:\Windows\System32
+# log every NT syscall (name, first four arguments, status)
+trace_syscalls = false
 
 [KERNEL]
 pid = 1996
