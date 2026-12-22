@@ -24,7 +24,7 @@ from typing import Callable, Mapping, Optional, Union
 from qiling import Qiling
 from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
-from qiling.os.windows import ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntregistry, ntsection, ntsync, ntthread
+from qiling.os.windows import ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntregistry, ntsection, ntsync, ntthread, ntuser
 from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_SUCCESS
 from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
@@ -119,22 +119,26 @@ def nt_continue(ql: Qiling, args: NtSyscallArgs) -> Optional[int]:
     return None
 
 
-def ntdll_syscall_table(ql: Qiling, exports: Mapping[Union[bytes, int], int]) -> NtSyscallTable:
-    """Build the syscall table from the Nt* stubs of a mapped ntdll.
-
-    Each stub starts with `mov r10, rcx; mov eax, <number>`; the numbers belong to that ntdll build.
-    """
+def syscall_names(ql: Qiling, exports: Mapping[str, int]) -> dict:
+    """The syscalls that the exports of a mapped DLL make, by number: each `Nt*` stub starts with `mov r10, rcx; mov eax, <number>`.
+    The numbers belong to that build of the DLL."""
 
     names = {}
 
     for name, address in exports.items():
-        if isinstance(name, bytes) and name.startswith(b'Nt'):
+        if name.startswith('Nt'):
             stub = bytes(ql.mem.read(address, 8))
 
             if stub[:4] == b'\x4c\x8b\xd1\xb8':
-                names[int.from_bytes(stub[4:8], 'little')] = name.decode()
+                names[int.from_bytes(stub[4:8], 'little')] = name
 
-    return NtSyscallTable(names)
+    return names
+
+
+def ntdll_syscall_table(ql: Qiling, exports: Mapping[Union[bytes, int], int]) -> NtSyscallTable:
+    """Build the syscall table from the Nt* stubs of a mapped ntdll"""
+
+    return NtSyscallTable(syscall_names(ql, {name.decode(): address for name, address in exports.items() if isinstance(name, bytes)}))
 
 
 # x64 CONTEXT, see winnt.h
@@ -357,13 +361,16 @@ class WineStartup:
         ntlocale.register(self.backend)
         ntsync.register(self.backend)
         ntthread.register(self.backend, self.create_thread)
+        ntuser.register(self.backend)
 
-        dispatcher = ql.os.enable_nt_syscalls(ntdll_syscall_table(ql, ntdll), self.__tracing(self.backend))
+        table = ntdll_syscall_table(ql, ntdll)
+        dispatcher = ql.os.enable_nt_syscalls(table, self.__tracing(self.backend))
         dispatcher.trace = ql.os.profile.getboolean('WINE', 'trace_syscalls', fallback=False)
 
         # the api hooks of the user go on the exports of every dll as it is mapped, ntdll's own included
         hooks = WineApiHooks(ql)
-        ql.os.nt_image_listeners = [hooks.on_image]
+        # win32u makes syscalls of its own, which are known once it is mapped
+        ql.os.nt_image_listeners = [hooks.on_image, lambda exports: table.extend(syscall_names(ql, exports))]
         hooks.on_image({name.decode(): address for name, address in ntdll.items() if isinstance(name, bytes)})
 
         entry = ntdll[b'LdrInitializeThunk']

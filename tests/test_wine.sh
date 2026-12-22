@@ -9,6 +9,7 @@
 #   cp -r ../examples/rootfs/x8664_windows /tmp/wine_rootfs
 #   python3 ../examples/scripts/winecollector.py --wine-dir <usr/lib/x86_64-linux-gnu/wine of libwine 10.0> \
 #       --rootfs /tmp/wine_rootfs --wine-version 10.0~repack-6 --nls-dir <usr/share/wine/nls> \
+#       --extra-dll <usr/x86_64-w64-mingw32/lib/zlib1.dll of libz-mingw-w64> --crt-aliases \
 #       --expect ../examples/scripts/wine-10.0-debian.json
 #   QL_WINE_ROOTFS=/tmp/wine_rootfs ./test_wine.sh
 #
@@ -20,4 +21,4 @@ export PYTHONPATH=..
 python3 -m unittest -v \
     test_windows_ntsyscall test_windows_ntsyscall_guest test_windows_nthandles test_windows_ntmemory \
     test_windows_ntfile test_windows_ntsection test_windows_ntregistry test_windows_ntinfo test_windows_ntlocale \
-    test_windows_ntsync test_windows_ntthread test_wine_startup test_wine_unixside test_winecollector
+    test_windows_ntsync test_windows_ntthread test_windows_ntuser test_wine_startup test_wine_unixside test_winecollector

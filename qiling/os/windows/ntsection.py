@@ -38,6 +38,7 @@ from qiling.os.windows.const import (
     STATUS_INVALID_PARAMETER,
     STATUS_INVALID_VIEW_SIZE,
     STATUS_MAPPED_ALIGNMENT,
+    STATUS_NOT_SAME_DEVICE,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_SUCCESS
 )
@@ -254,6 +255,19 @@ def nt_map_view_of_section(ql: Qiling, args: NtSyscallArgs) -> int:
     return status
 
 
+def nt_are_mapped_files_the_same(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtAreMappedFilesTheSame(PVOID Address1, PVOID Address2): whether two addresses are in views of the same file. Only the
+    images the emulator knows of (`ql.loader.images`) have a file to tell."""
+
+    images = getattr(ql.loader, 'images', [])
+    found = [next((image for image in images if image.base <= address < image.end), None) for address in (args[0], args[1])]
+
+    if None in found:
+        return STATUS_CONFLICTING_ADDRESSES
+
+    return STATUS_SUCCESS if found[0].path == found[1].path else STATUS_NOT_SAME_DEVICE
+
+
 def nt_unmap_view_of_section(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtUnmapViewOfSection(HANDLE Process, PVOID Base)"""
 
@@ -316,5 +330,6 @@ def nt_query_section(ql: Qiling, args: NtSyscallArgs) -> int:
 def register(backend: PythonBackend) -> None:
     backend.register('NtCreateSection')(nt_create_section)
     backend.register('NtMapViewOfSection')(nt_map_view_of_section)
+    backend.register('NtAreMappedFilesTheSame')(nt_are_mapped_files_the_same)
     backend.register('NtUnmapViewOfSection')(nt_unmap_view_of_section)
     backend.register('NtQuerySection')(nt_query_section)

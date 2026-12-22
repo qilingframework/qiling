@@ -60,6 +60,57 @@ class WineCollectorTest(unittest.TestCase):
     def collect(self, **kwargs):
         return winecollector.collect(self.wine, self.rootfs, ('ntdll.dll', 'kernel32.dll'), VERSION, **kwargs)
 
+    def test_extra_files_are_copied_by_their_own_names_and_pinned(self):
+        extra = os.path.join(self.nls, 'zlib1.dll')
+        self.write(extra, b'zlib')
+
+        manifest = self.collect(extra=[extra])
+
+        self.assertEqual(self.read('zlib1.dll'), b'zlib')
+        self.assertEqual(manifest['files']['zlib1.dll'], sha256(b'zlib'))
+
+        # a file that is not in the pinned build stops the run
+        with self.assertRaises(ValueError):
+            winecollector.collect(self.wine, self.rootfs, ('ntdll.dll',), VERSION, expect={'ntdll.dll': sha256(b'wine ntdll')}, extra=[extra])
+
+    def test_forwarder_dll_forwards_what_it_is_told_and_has_the_code_it_is_given(self):
+        import pefile
+
+        data = winecollector.forwarder_dll('ucrtbase.dll', ['strlen', '_Zeta', 'abs'], ['_CrtDbgReport'])
+        pe = pefile.PE(data=data)
+        pe.parse_data_directories([pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
+
+        symbols = {symbol.name.decode(): symbol for symbol in pe.DIRECTORY_ENTRY_EXPORT.symbols}
+
+        # sorted names, as the loader searches them
+        self.assertEqual([symbol.name.decode() for symbol in pe.DIRECTORY_ENTRY_EXPORT.symbols], sorted(symbols))
+
+        self.assertEqual(symbols['strlen'].forwarder, b'ucrtbase.strlen')
+        self.assertEqual(symbols['abs'].forwarder, b'ucrtbase.abs')
+
+        # the function that is not a forwarder is code that returns zero
+        self.assertIsNone(symbols['_CrtDbgReport'].forwarder)
+        self.assertEqual(pe.get_data(symbols['_CrtDbgReport'].address, 3), b'\x31\xc0\xc3')
+
+    def test_the_debug_runtimes_forward_to_the_release_ones(self):
+        import pefile
+
+        self.write(os.path.join(self.wine, 'x86_64-windows', 'ucrtbase.dll'), winecollector.forwarder_dll('x', ['strlen'], []))
+        self.write(os.path.join(self.wine, 'x86_64-windows', 'vcruntime140.dll'), winecollector.forwarder_dll('x', ['memcpy'], []))
+
+        manifest = winecollector.collect(self.wine, self.rootfs, ('ucrtbase.dll', 'vcruntime140.dll'), VERSION, crt_aliases=True)
+
+        for alias, target, export in (('ucrtbased.dll', 'ucrtbase', 'strlen'), ('vcruntime140d.dll', 'vcruntime140', 'memcpy')):
+            pe = pefile.PE(os.path.join(self.sysdir, alias))
+            symbol = next(symbol for symbol in pe.DIRECTORY_ENTRY_EXPORT.symbols if symbol.name == export.encode())
+
+            self.assertEqual(symbol.forwarder, f'{target}.{export}'.encode())
+            self.assertEqual(manifest['files'][alias], sha256(self.read(alias)))
+
+        # only the debug runtime of ucrt has the report functions
+        pe = pefile.PE(os.path.join(self.sysdir, 'ucrtbased.dll'))
+        self.assertIn(b'_CrtDbgReportW', [symbol.name for symbol in pe.DIRECTORY_ENTRY_EXPORT.symbols])
+
     def test_dlls_are_copied_into_system32(self):
         self.collect()
 

@@ -31,6 +31,10 @@ STACK_ARGS_OFFSET = 0x28
 NtSyscallHandler = Callable[[Qiling, 'NtSyscallArgs'], Optional[int]]
 
 
+class Wide(int):
+    """A syscall result that is the whole 64 bit register (a HANDLE or a pointer), not an NTSTATUS to cut to 32 bits"""
+
+
 class NtSyscallTable:
     """Bidirectional mapping between syscall numbers and names.
 
@@ -40,6 +44,12 @@ class NtSyscallTable:
     def __init__(self, names: Mapping[int, str]) -> None:
         self._names = dict(names)
         self._numbers = {name: number for number, name in self._names.items()}
+
+    def extend(self, names: Mapping[int, str]) -> None:
+        """Add the syscalls of another DLL that issues them (win32u's, whose numbers do not clash with ntdll's)"""
+
+        self._names.update(names)
+        self._numbers.update({name: number for number, name in names.items()})
 
     def name(self, number: int) -> Optional[str]:
         return self._names.get(number)
@@ -131,4 +141,4 @@ class NtSyscallDispatcher:
             ql.arch.regs.rip -= SYSCALL_INSN_SIZE
 
         if status is not None:
-            ql.arch.regs.rax = status & 0xffffffff
+            ql.arch.regs.rax = int(status) & 0xffffffffffffffff if isinstance(status, Wide) else status & 0xffffffff

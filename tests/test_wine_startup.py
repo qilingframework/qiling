@@ -208,6 +208,20 @@ class WineStartupTest(unittest.TestCase):
         self.assertTrue(any('NtMapViewOfSection' in line and '-> 0x00000000' in line for line in lines))
         self.assertTrue(any('NtContinue' in line and 'no status' in line for line in lines))
 
+    def test_the_clipboard_program_runs_through_wines_user32(self):
+        # Wine's user32 and win32u are in the overlay, with the debug runtimes that the program imports as forwarders to the release ones
+        ql = Qiling([os.path.join(WINE_ROOTFS, 'bin', 'x8664_clipboard_test.exe')], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
+        startup = ql.loader.wine_startup
+
+        ql.run(timeout=120_000_000)
+
+        names = [name for _, name in startup.trace]
+
+        # it opens the clipboard, finds nothing in it, closes it and gives up: the clipboard of a new process is empty
+        self.assertEqual(names[names.index('NtContinue'):][:4], ['NtContinue', 'NtUserOpenClipboard', 'NtUserGetClipboardData', 'NtUserCloseClipboard'])
+        self.assertIsNone(startup.blocker)
+        self.assertEqual(ql.os.exit_code, 1)
+
     def test_the_ldr_list_of_the_process_has_the_modules_that_ntdll_loaded(self):
         ql = self.make_ql(profile=WINE_PROFILE)
 

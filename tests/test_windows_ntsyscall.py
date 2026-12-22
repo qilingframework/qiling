@@ -15,7 +15,8 @@ from qiling.os.windows.ntsyscall import (
     STATUS_NOT_IMPLEMENTED,
     NtSyscallDispatcher,
     NtSyscallTable,
-    PythonBackend
+    PythonBackend,
+    Wide
 )
 
 NOPSLED = b'\x90' * 8
@@ -125,6 +126,23 @@ class NtSyscallTest(unittest.TestCase):
         self.syscall(NTCLOSE)
 
         self.assertEqual(self.ql.arch.regs.rip, 0x402000)
+
+    def test_a_wide_result_is_the_whole_register_and_a_status_is_cut_to_32_bits(self):
+        @self.backend.register('NtClose')
+        def handler(ql, args):
+            return Wide(0x7ff6_1234_5670)
+
+        self.syscall(NTCLOSE)
+
+        self.assertEqual(self.ql.arch.regs.rax, 0x7ff6_1234_5670)
+
+        @self.backend.register('NtClose')
+        def narrow(ql, args):
+            return 0x1_c000_0008
+
+        self.syscall(NTCLOSE)
+
+        self.assertEqual(self.ql.arch.regs.rax, 0xc0000008)
 
     def test_the_trace_logs_the_call_and_its_status_and_is_off_by_default(self):
         @self.backend.register('NtClose')

@@ -30,6 +30,7 @@ PE parsing belongs to loaders; UEFI and DOS have separate owners.
 | [ntfile.py](../../qiling/os/windows/ntfile.py): `NtFile` | `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`, `NtQueryInformationFile`, `NtFsControlFile` (`FSCTL_GET_OBJECT_ID` only: an id from device and inode) over the rootfs (synchronous only) |
 | [ntregistry.py](../../qiling/os/windows/ntregistry.py): `NtKey` | `NtOpenKey`, `NtOpenKeyEx`, `NtNotifyChangeKey` (asynchronous only; stays pending), `NtCreateKey`, `NtQueryValueKey`, `NtSetValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtDeleteKey` over `RegistryManager` (hives read only, writes go to its overlay) |
 | [ntinfo.py](../../qiling/os/windows/ntinfo.py) | The information syscalls ntdll init asks for: `NtQueryVolumeInformationFile` (device information), `NtQuerySystemInformation` (basic and CPU information, UTC time zone), `NtQuerySystemTime`, `NtQueryPerformanceCounter`, `NtQueryInformationToken` and `NtOpenProcessToken[Ex]` (pseudo token handles or an `NtToken` handle: user SID from the profile, elevation), `NtQueryInformationProcess` / `NtSetInformationProcess` (basic and image information, debug port, execute flags) |
+| [ntuser.py](../../qiling/os/windows/ntuser.py): `NtClipboard` | win32u's syscalls (`NtUser*`, numbered by the stubs of `win32u.dll` once it is mapped): `NtUserInitializeClientPfnArrays`, the process clipboard (`NtUserOpenClipboard`, `Close`, `Empty`, `Count`, `IsClipboardFormatAvailable`, `SetClipboardData`, `GetClipboardData`: formats, data and the handle the program gave, one open thread) and `NtUserGetSystemDpiForProcess`; results that are handles use `Wide` |
 | [ntthread.py](../../qiling/os/windows/ntthread.py) | `NtGetNextThread`, `NtCreateThreadEx` (through a factory given to `register`), `NtYieldExecution`, `NtTerminateThread`, `NtTerminateProcess` (no process: the other threads; the current one: stops with the exit code), `NtSuspendThread`, `NtResumeThread`, `NtQueryInformationThread` (basic, last thread, suspend count) over the `QlWindowsThread` objects of `ql.os.thread_manager` |
 | [ntsync.py](../../qiling/os/windows/ntsync.py): `NtEvent`, `NtMutant`, `NtWait` | `NtCreateEvent`, `NtSetEvent`, `NtResetEvent`, `NtClearEvent`, `NtPulseEvent`, `NtCreateMutant`, `NtReleaseMutant`, `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtDelayExecution`; waits block the thread in the cooperative scheduler |
 | [ntlocale.py](../../qiling/os/windows/ntlocale.py) | Locale: `NtInitializeNlsFiles`, `NtGetNlsSectionPtr` (case map, code pages, normalization, sort keys; each file mapped once, read only), default locale and UI language queries from the profile; tables come from `[WINE] nlsdir` (default `System32`) |
@@ -196,7 +197,7 @@ skip with their reason.
 Wine's PE DLLs are not shipped (LGPL, large). `winecollector.py --wine-dir <dir
 holding x86_64-windows> --rootfs <rootfs copy> --wine-version <v> [--nls-dir
 <dir of the *.nls files>] [--expect <manifest>]` replaces `ntdll`, `kernelbase`,
-`kernel32`, `msvcrt`, `ucrtbase`, `vcruntime140` and `apisetschema` (and copies the nls files) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
+`kernel32`, `msvcrt`, `ucrtbase`, `vcruntime140`, `apisetschema`, `user32`, `win32u`, `gdi32`, `advapi32` and `sechost` (and copies the nls files; `--extra-dll` copies other files by name, such as the `zlib1.dll` that Wine's `user32` imports and `libz-mingw-w64` has; `--crt-aliases` makes `ucrtbased.dll` and `vcruntime140d.dll`, forwarders to the release runtimes, for programs built in debug mode, with `_CrtDbgReport[W]` as code that returns 0) in `<rootfs>/Windows/System32` (any case, plus their `.cache2` files) and writes
 `<rootfs>/Windows/wine-overlay.json`. It verifies everything before touching
 the rootfs. Apply it to a **copy** of `examples/rootfs/x8664_windows`, never the
 shared fixture checkout, so the overlay stays out of git. `--expect` pins the
@@ -219,9 +220,9 @@ unimplemented API (shim) or syscall (Wine). Measured on 2026-12-22, Wine 10.0 ov
 | program | shim | Wine |
 | --- | --- | --- |
 | x8664_hello, cmdln64, x8664_return_main, x8664_file_upx, Fls, argv, x8664_tls, api_set_dll_demo | hello stops at `_initterm`, the `ucrtbase` ones at `_initterm_e` after ~6k instructions, return_main faults at 0 | run to a normal exit |
-| x8664_clipboard_test | faults at `0x20a88` | exit `STATUS_DLL_NOT_FOUND`: it imports `user32` and the debug CRT (`VCRUNTIME140D`, `ucrtbased`, which Wine does not have); `user32` needs `win32u` (the NtUser* GUI syscalls) and `gdi32`, `advapi32`, `sechost` too |
+| x8664_clipboard_test | faults at `0x20a88` | runs through Wine's `user32`: opens the clipboard, finds it empty, closes it, exits 1 (an empty clipboard of a new process) |
 
-So Wine mode runs 8 of 9 programs to completion; the other one stops on a DLL that is not in the overlay, and no run stops on a missing
+So Wine mode runs all 9 programs to completion (the clipboard one ends with exit code 1, as it does with an empty clipboard), and no run stops on a missing
 syscall any more (`api_set_dll_demo` needed `NtNotifyChangeKey`, `NtYieldExecution` and CPU information, all added). Shim instruction counts of a few
 thousand are stubs that returned early, not programs that ran. The first measurement of this table (4 of 9) had four programs
 faulting in `ucrtbase`: `NtMapViewOfSection` relocated an image that was not at its preferred base and Wine's loader relocated it
@@ -237,7 +238,7 @@ Wine's own locks use); thread creation through Wine's ntdll has not been run
 beyond the structure of the thread (no program here creates one). Wine mode has
 **no per-DLL fallback to the shims**: a DLL that Wine's loader cannot find (not in
 the overlay, e.g. `user32`) fails the load with `STATUS_DLL_NOT_FOUND`; the
-fallback is the default mode. It is proven on 8 of the 9 programs of the stock
+fallback is the default mode. It is proven on the 9 programs of the stock
 rootfs (see Wine Mode Coverage); others will meet syscalls without handlers.
 Full Windows verification requires collected system libraries and registry
 fixtures; Linux checks do not substitute for the Windows CI job. API
