@@ -11,10 +11,11 @@ Read when: changing qiling/os/windows/, Win32/NT APIs, handles, registry, fibers
 ## Responsibility and Status
 
 Owns Win32/NT API emulation, process environment, handles, registry,
-clipboard, fibers and guest thread management. **In progress:** source is
-implemented but PE hello verification is blocked by missing registry
-fixtures; comprehensive Windows behavior is unverified. PE parsing belongs
-to loaders; UEFI and DOS have separate owners.
+clipboard, fibers and guest thread management, in two modes: the default
+emulates Win32 APIs with Python hooks (comprehensive Windows behavior is
+unverified), and the opt-in **experimental Wine mode** (`[WINE] enabled`) runs
+Wine's own DLLs over an NT syscall seam (see Contracts and Wine DLL Overlay).
+PE parsing belongs to loaders; UEFI and DOS have separate owners.
 
 ## Code Map
 
@@ -182,12 +183,13 @@ shared dispatch just to support one DLL or driver.
 
 ## Verification
 
-From `tests/`: `python -m unittest test_pe.PETest.test_pe_win_x86_hello test_pe.PETest.test_pe_win_x8664_hello`.
-Both were attempted and failed before emulation because the matching rootfs
-`Windows/registry` directory is absent (`registry.py`). These are blocked
-checks, not passing evidence. With complete system libraries/registry
-fixtures, use the matching Windows scripts and `test_pe.bat` under its
-Windows CI prerequisites. See [tooling](cli-build.md) for fixture preparation.
+From `tests/`, default mode: `python -m unittest test_pe.PETest.test_pe_win_x86_hello test_pe.PETest.test_pe_win_x8664_hello`
+(both pass on the current rootfs); the whole `test_pe` has 25 tests, of which
+`test_pe_win_x8664_clipboard` errors (also on a clean checkout). Windows CI uses
+`test_pe.bat` after collecting system libraries, see [tooling](cli-build.md).
+NT seam and Wine mode: `QL_WINE_ROOTFS=<overlay rootfs> ./test_wine.sh` (see Wine
+DLL Overlay); 220 tests pass with the overlay, and without it the Wine-DLL tests
+skip with their reason.
 
 ## Wine DLL Overlay
 
@@ -231,8 +233,11 @@ Wine mode does on other programs. The script reports the first unimplemented sys
 NT synchronization has no named objects (a name gets `STATUS_NOT_IMPLEMENTED`),
 alertable waits and APCs, semaphores, keyed events or alert-by-thread-id (which
 Wine's own locks use); thread creation through Wine's ntdll has not been run
-beyond the structure of the thread (no program here creates one). Wine mode is
-proven for `x8664_hello.exe` only; other programs will meet syscalls without handlers.
+beyond the structure of the thread (no program here creates one). Wine mode has
+**no per-DLL fallback to the shims**: a DLL that Wine's loader cannot find (not in
+the overlay, e.g. `user32`) fails the load with `STATUS_DLL_NOT_FOUND`; the
+fallback is the default mode. It is proven on 4 of the 9 programs of the stock
+rootfs (see Wine Mode Coverage); others will meet syscalls without handlers.
 Full Windows verification requires collected system libraries and registry
 fixtures; Linux checks do not substitute for the Windows CI job. API
 coverage is demand-driven and includes stubs; inspect the target hook before
