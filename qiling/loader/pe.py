@@ -813,12 +813,12 @@ class Process:
         kusd_obj = kust_struct.volatile_ref(self.ql.mem, kusd_addr)
         kusd_obj.ImageNumberLow = 0x014c    # IMAGE_FILE_MACHINE_I386
         kusd_obj.ImageNumberHigh = 0x8664   # IMAGE_FILE_MACHINE_AMD64
-        kusd_obj.NtSystemRoot = self.ql.os.windir
+        kusd_obj.NtSystemRoot = KUSER_SHARED_DATA.system_root(self.ql.os.windir)
         kusd_obj.NtProductType = sysconf.getint('productType')
         kusd_obj.NtMajorVersion = sysconf.getint('majorVersion')
         kusd_obj.NtMinorVersion = sysconf.getint('minorVersion')
         kusd_obj.KdDebuggerEnabled = 0
-        kusd_obj.NXSupportPolicy = 0        # NX_SUPPORT_POLICY_ALWAYSOFF
+        kusd_obj.MitigationPolicies = 0     # NX_SUPPORT_POLICY_ALWAYSOFF in the two low bits
 
         self.ql.os.KUSER_SHARED_DATA = kusd_obj
 

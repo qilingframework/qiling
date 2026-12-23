@@ -197,51 +197,84 @@ class LARGE_INTEGER(ctypes.Union):
 # https://www.geoffchappell.com/studies/windows/km/ntoskrnl/structs/kuser_shared_data/index.htm
 # https://doxygen.reactos.org/d7/deb/xdk_2ketypes_8h_source.html#l01155
 
+# the layout is that of Windows 10 (what the user mode code of Wine, and of Windows, reads at fixed addresses); a WCHAR is 16 bits whatever the host is, which
+# ctypes.c_wchar is not on Linux, so the path is an array of 16 bit values: assign it the result of `system_root`, not text
 class KUSER_SHARED_DATA(struct.BaseStructEL):
     _fields_ = (
-        ('TickCountLowDeprecated',      ctypes.c_uint32),
+        ('TickCountLowDeprecated',      ctypes.c_uint32),                       # 0x000
         ('TickCountMultiplier',         ctypes.c_uint32),
         ('InterruptTime',               KSYSTEM_TIME),
         ('SystemTime',                  KSYSTEM_TIME),
         ('TimeZoneBias',                KSYSTEM_TIME),
-        ('ImageNumberLow',              ctypes.c_uint16),
+        ('ImageNumberLow',              ctypes.c_uint16),                       # 0x02c
         ('ImageNumberHigh',             ctypes.c_uint16),
-        ('NtSystemRoot',                ctypes.c_wchar * MAX_PATH),
-        ('MaxStackTraceDepth',          ctypes.c_uint32),
+        ('NtSystemRoot',                ctypes.c_uint16 * MAX_PATH),            # 0x030
+        ('MaxStackTraceDepth',          ctypes.c_uint32),                       # 0x238
         ('CryptoExponent',              ctypes.c_uint32),
         ('TimeZoneId',                  ctypes.c_uint32),
         ('LargePageMinimum',            ctypes.c_uint32),
-        ('Reserved2',                   ctypes.c_uint32 * 7),
+        ('AitSamplingValue',            ctypes.c_uint32),
+        ('AppCompatFlag',               ctypes.c_uint32),
+        ('RNGSeedVersion',              ctypes.c_uint64),
+        ('GlobalValidationRunlevel',    ctypes.c_uint32),
+        ('TimeZoneBiasStamp',           ctypes.c_int32),
+        ('NtBuildNumber',               ctypes.c_uint32),                       # 0x260
         ('NtProductType',               ctypes.c_uint32),
-        ('ProductTypeIsValid',          ctypes.c_uint32),
-        ('NtMajorVersion',              ctypes.c_uint32),
+        ('ProductTypeIsValid',          ctypes.c_uint8),
+        ('Reserved0',                   ctypes.c_uint8),
+        ('NativeProcessorArchitecture', ctypes.c_uint16),
+        ('NtMajorVersion',              ctypes.c_uint32),                       # 0x26c
         ('NtMinorVersion',              ctypes.c_uint32),
-        ('ProcessorFeatures',           ctypes.c_uint8 * PROCESSOR_FEATURE_MAX),
-        ('Reserved1',                   ctypes.c_uint32),
+        ('ProcessorFeatures',           ctypes.c_uint8 * PROCESSOR_FEATURE_MAX),    # 0x274
+        ('Reserved1',                   ctypes.c_uint32),                       # 0x2b4
         ('Reserved3',                   ctypes.c_uint32),
         ('TimeSlip',                    ctypes.c_uint32),
         ('AlternativeArchitecture',     ctypes.c_uint32),
-        ('AltArchitecturePad',          ctypes.c_uint32),
-        ('SystemExpirationDate',        LARGE_INTEGER),
+        ('BootId',                      ctypes.c_uint32),
+        ('SystemExpirationDate',        LARGE_INTEGER),                         # 0x2c8
         ('SuiteMask',                   ctypes.c_uint32),
-        ('KdDebuggerEnabled',           ctypes.c_uint8),
-        ('NXSupportPolicy',             ctypes.c_uint8),
+        ('KdDebuggerEnabled',           ctypes.c_uint8),                        # 0x2d4
+        ('MitigationPolicies',          ctypes.c_uint8),                        # also: NXSupportPolicy, in the two low bits
+        ('CyclesPerYield',              ctypes.c_uint16),
         ('ActiveConsoleId',             ctypes.c_uint32),
         ('DismountCount',               ctypes.c_uint32),
         ('ComPlusPackage',              ctypes.c_uint32),
         ('LastSystemRITEventTickCount', ctypes.c_uint32),
-        ('NumberOfPhysicalPages',       ctypes.c_uint32),
+        ('NumberOfPhysicalPages',       ctypes.c_uint32),                       # 0x2e8
         ('SafeBootMode',                ctypes.c_uint8),
-        ('TscQpcData',                  ctypes.c_uint8),    # also: VirtualizationFlags
-        ('TscQpcFlags',                 ctypes.c_uint8),
-        ('TscQpcPad',                   ctypes.c_uint8 * 3),
-        ('SharedDataFlags',             ctypes.c_uint8),
-        ('DataFlagsPad',                ctypes.c_uint8 * 3),
-        ('TestRetInstruction',          ctypes.c_uint8),
+        ('VirtualizationFlags',         ctypes.c_uint8),
+        ('Reserved12',                  ctypes.c_uint8 * 2),
+        ('SharedDataFlags',             ctypes.c_uint32),                       # 0x2f0
+        ('DataFlagsPad',                ctypes.c_uint32),
+        ('TestRetInstruction',          ctypes.c_uint64),                       # 0x2f8
+        ('QpcFrequency',                ctypes.c_uint64),
+        ('SystemCall',                  ctypes.c_uint32),
+        ('Reserved2',                   ctypes.c_uint32),
+        ('SystemCallPad',               ctypes.c_uint64 * 2),
+        ('TickCount',                   KSYSTEM_TIME),                          # 0x320, which is also the 64 bit TickCountQuad
 
-        # pad structure to expected structure size
-        ('_padding0', ctypes.c_uint8 * 0x2F8)
+        # the rest of the page: the performance counter data, the processor features that are ahead of Windows 10, the time zone name and the like
+        ('_padding0',                   ctypes.c_uint8 * (0x1000 - 0x32c))
     )
+
+    @staticmethod
+    def system_root(path: str):
+        """The value of `NtSystemRoot` for a path, as the 16 bit text that Windows has"""
+
+        data = path.encode('utf-16le')[:2 * (MAX_PATH - 1)]
+
+        return (ctypes.c_uint16 * MAX_PATH).from_buffer_copy(data.ljust(2 * MAX_PATH, b'\x00'))
+
+
+assert KUSER_SHARED_DATA.NtSystemRoot.offset == 0x30
+assert KUSER_SHARED_DATA.NtBuildNumber.offset == 0x260
+assert KUSER_SHARED_DATA.NtMajorVersion.offset == 0x26c
+assert KUSER_SHARED_DATA.ProcessorFeatures.offset == 0x274
+assert KUSER_SHARED_DATA.SuiteMask.offset == 0x2d0
+assert KUSER_SHARED_DATA.NumberOfPhysicalPages.offset == 0x2e8
+assert KUSER_SHARED_DATA.TestRetInstruction.offset == 0x2f8
+assert KUSER_SHARED_DATA.TickCount.offset == 0x320
+assert ctypes.sizeof(KUSER_SHARED_DATA) == 0x1000
 
 
 def make_list_entry(archbits: int):
