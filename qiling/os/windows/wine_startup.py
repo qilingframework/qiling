@@ -24,7 +24,7 @@ from typing import Callable, Mapping, Optional, Union
 from qiling import Qiling
 from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
-from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntnsi, ntregistry, ntsection, ntsync, ntthread, ntuser, scm, wsunix
+from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntnsi, ntregistry, ntsection, ntsync, ntthread, ntuser, scm, setupdi, wsunix
 from qiling.os.windows import cpuid, hardware
 from qiling.os.windows.machine import machine_of
 from qiling.os.windows.ntmemory import unix_libraries_of
@@ -501,7 +501,7 @@ class WineStartup:
         dispatcher.trace = ql.os.profile.getboolean('WINE', 'trace_syscalls', fallback=False)
 
         # the api hooks of the user go on the exports of every dll as it is mapped, ntdll's own included
-        hooks = WineApiHooks(ql, scm.EMULATIONS)
+        hooks = WineApiHooks(ql, {**scm.EMULATIONS, **setupdi.EMULATIONS})
         # win32u makes syscalls of its own, which are known once it is mapped
         ql.os.nt_image_listeners = [hooks.on_image, lambda exports: table.extend(syscall_names(ql, exports))]
         hooks.on_image({name.decode(): address for name, address in ntdll.items() if isinstance(name, bytes)})
