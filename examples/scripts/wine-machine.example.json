@@ -1,0 +1,21 @@
+{
+  "add_services": [
+    {"name": "WinDefend", "display": "Microsoft Defender Antivirus Service", "type": "own", "start": "auto", "running": true},
+    {"name": "VBoxService", "display": "VirtualBox Guest Additions Service", "type": "own", "start": "auto", "running": false}
+  ],
+  "registry": {
+    "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion": {
+      "ProductName": "Windows 10 Pro",
+      "CurrentBuildNumber": "19043",
+      "RegisteredOwner": "Example User"
+    },
+    "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS": {
+      "SystemManufacturer": "Dell Inc.",
+      "SystemProductName": "OptiPlex 7090"
+    }
+  },
+  "environment": {
+    "USERDOMAIN": "WORKGROUP",
+    "PROCESSOR_IDENTIFIER": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel"
+  }
+}

@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+#
+# Cross Platform and Multi Architecture Advanced Binary Emulation Framework
+#
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.append("..")
+
+from qiling.exception import QlErrorBase
+from qiling.os.windows.machine import DEFAULT_SERVICES, Machine, RegistryValue, Service, machine_of
+
+EXAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'examples', 'scripts', 'wine-machine.example.json')
+
+
+class MachineTest(unittest.TestCase):
+    def test_nothing_said_is_the_default_machine(self):
+        machine = Machine.from_dict({})
+
+        self.assertEqual(machine.services, list(DEFAULT_SERVICES))
+        self.assertEqual((machine.registry, machine.environment), ({}, {}))
+        self.assertEqual(machine_of('').services, list(DEFAULT_SERVICES))
+
+    def test_services_replace_the_default_ones_and_add_services_adds_to_what_there_is(self):
+        self.assertEqual(Machine.from_dict({'services': []}).services, [])
+
+        replaced = Machine.from_dict({'services': [{'name': 'Only'}]})
+        self.assertEqual([service.name for service in replaced.services], ['Only'])
+
+        added = Machine.from_dict({'add_services': [{'name': 'Extra'}]})
+        self.assertEqual([service.name for service in added.services], [service.name for service in DEFAULT_SERVICES] + ['Extra'])
+
+        both = Machine.from_dict({'services': [{'name': 'A'}], 'add_services': [{'name': 'B'}]})
+        self.assertEqual([service.name for service in both.services], ['A', 'B'])
+
+    def test_a_service_has_the_defaults_of_a_service_that_shares_a_process_and_runs(self):
+        service = Machine.from_dict({'services': [{'name': 'Bare'}]}).services[0]
+
+        self.assertEqual(service, Service('Bare', '', 0x20, 2, True, ''))
+        self.assertEqual((service.display_name, service.image_path), ('Bare', 'C:\\Windows\\System32\\svchost.exe -k Bare'))
+
+    def test_types_and_start_types_are_given_by_name_or_number(self):
+        services = Machine.from_dict({'services': [
+            {'name': 'A', 'type': 'kernel', 'start': 'boot'}, {'name': 'B', 'type': 2, 'start': 4}, {'name': 'C', 'type': 'OWN', 'start': 'Demand', 'running': False, 'image': 'C:\\c.exe'}
+        ]}).services
+
+        self.assertEqual([(service.type, service.start) for service in services], [(1, 0), (2, 4), (0x10, 3)])
+        self.assertEqual((services[2].running, services[2].image_path), (False, 'C:\\c.exe'))
+
+    def test_registry_values_are_text_numbers_or_typed_and_keys_have_a_known_root(self):
+        machine = Machine.from_dict({'registry': {
+            'HKLM\\SOFTWARE\\Vendor': {'Name': 'text', 'Count': 3, 'Blob': {'type': 'REG_BINARY', 'hex': '0a0b'}, 'Many': {'type': 'REG_MULTI_SZ', 'value': ['a', 'b']},
+                                       'Big': {'type': 'REG_QWORD', 'value': 2 ** 40}},
+            'hkey_current_user/Software/Mine/': {'X': 'y'}
+        }})
+
+        self.assertEqual(machine.registry['HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor'], {
+            'Name': RegistryValue('REG_SZ', 'text'), 'Count': RegistryValue('REG_DWORD', 3), 'Blob': RegistryValue('REG_BINARY', '0a0b'),
+            'Many': RegistryValue('REG_MULTI_SZ', ['a', 'b']), 'Big': RegistryValue('REG_QWORD', 2 ** 40)
+        })
+        self.assertEqual(machine.registry['HKEY_CURRENT_USER\\Software\\Mine'], {'X': RegistryValue('REG_SZ', 'y')})
+
+    def test_environment_values_are_text(self):
+        self.assertEqual(Machine.from_dict({'environment': {'A': 'b', 'N': 5}}).environment, {'A': 'b', 'N': '5'})
+
+    def test_what_is_not_valid_is_refused_saying_what_it_is(self):
+        cases = {
+            'unknown entries: servics': {'servics': []},
+            'has to be an object': [],
+            '"services" has to be a list': {'services': {}},
+            'a "name"': {'services': [{}]},
+            'unknown entries: tpye': {'services': [{'name': 'a', 'tpye': 1}]},
+            "'bogus' is not one of": {'services': [{'name': 'a', 'type': 'bogus'}]},
+            'the type 3 is not one of': {'services': [{'name': 'a', 'type': 3}]},
+            'the start type 9': {'services': [{'name': 'a', 'start': 9}]},
+            '"running" has to be true or false': {'services': [{'name': 'a', 'running': 'yes'}]},
+            'not a name that a service can have': {'services': [{'name': 'a\\b'}]},
+            'listed twice': {'services': [{'name': 'a'}, {'name': 'A'}]},
+            'has to start with HKLM or HKCU': {'registry': {'HKXX\\a': {}}},
+            'name a key below it': {'registry': {'HKLM': {}}},
+            'has to map names of values': {'registry': {'HKLM\\a': 3}},
+            'is not a type of registry value': {'registry': {'HKLM\\a': {'v': {'type': 'REG_NOPE', 'value': 1}}}},
+            '"hex" has to be hexadecimal': {'registry': {'HKLM\\a': {'v': {'type': 'REG_BINARY', 'hex': 'zz'}}}},
+            'a "value" is needed': {'registry': {'HKLM\\a': {'v': {'type': 'REG_SZ'}}}},
+            'a list of text': {'registry': {'HKLM\\a': {'v': {'type': 'REG_MULTI_SZ', 'value': 'a'}}}},
+            'fit 32 bits': {'registry': {'HKLM\\a': {'v': 2 ** 32}}},
+            'has to map names to text': {'environment': []}
+        }
+
+        for message, data in cases.items():
+            with self.subTest(message):
+                with self.assertRaises(ValueError) as caught:
+                    Machine.from_dict(data)
+
+                self.assertIn(message, str(caught.exception))
+
+    def test_a_file_is_read_and_its_errors_name_the_file(self):
+        self.assertEqual(Machine.load(EXAMPLE).services[-1].name, 'VBoxService')
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'machine.json')
+
+            with open(path, 'w') as f:
+                json.dump({'services': [{'name': 'a', 'start': 9}]}, f)
+
+            with self.assertRaisesRegex(QlErrorBase, 'machine.json: services\\[0\\]: the start type 9'):
+                Machine.load(path)
+
+            with open(path, 'w') as f:
+                f.write('{not json')
+
+            with self.assertRaisesRegex(QlErrorBase, 'is not JSON'):
+                Machine.load(path)
+
+            with self.assertRaisesRegex(QlErrorBase, 'cannot read the machine file'):
+                Machine.load(os.path.join(directory, 'missing.json'))
+
+
+if __name__ == "__main__":
+    unittest.main()

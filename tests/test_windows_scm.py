@@ -13,6 +13,7 @@ sys.path.append("..")
 from qiling import Qiling
 from qiling.const import QL_VERBOSE
 from qiling.os.windows import scm
+from qiling.os.windows.machine import DEFAULT_SERVICES, Service
 from qiling.os.windows.ntthread import TEB_LAST_ERROR
 
 
@@ -284,10 +285,10 @@ class ScmTest(unittest.TestCase):
         # they belong to the machine, not to a test: they are there, and are put back as they were
         self.addCleanup(lambda: self.ql.os.__dict__.pop('nt_running_services', None))
 
-        scm.seed_services(self.ql)
-        scm.seed_services(self.ql)
+        scm.seed_services(self.ql, DEFAULT_SERVICES)
+        scm.seed_services(self.ql, DEFAULT_SERVICES)
 
-        names = {name for name, _, _, _ in scm.DEFAULT_SERVICES}
+        names = {service.name for service in DEFAULT_SERVICES}
         listed = scm._listed(self.ql, 0x3b, scm.SERVICE_ACTIVE)
 
         self.assertTrue(names <= set(listed))
@@ -307,6 +308,17 @@ class ScmTest(unittest.TestCase):
 
         for name in names:
             regconf.remove_key(regconf.canonical_key(scm._key(name)) or scm._key(name))
+
+    def test_a_service_that_is_not_running_is_made_and_stays_stopped(self):
+        self.addCleanup(lambda: self.ql.os.__dict__.pop('nt_running_services', None))
+
+        scm.seed_services(self.ql, [Service('QlEnumA', 'Idle', type=0x10, start=3, running=False, image='C:\\idle.exe')])
+
+        self.assertEqual(scm._listed(self.ql, 0x3b, scm.SERVICE_ACTIVE), [])
+        self.assertEqual(scm._listed(self.ql, 0x3b, scm.SERVICE_INACTIVE)[-1:], ['QlEnumA'])
+
+        values = scm._values(self.ql, 'QlEnumA')
+        self.assertEqual((values['type'], values['start'], values['imagepath'], values['displayname']), (0x10, 3, 'C:\\idle.exe', 'Idle'))
 
     def test_the_manager_opens_for_the_services_that_are_active_and_not_for_other_databases(self):
         self.assertNotEqual(self.manager(), 0)

@@ -3,9 +3,11 @@
 # Cross Platform and Multi Architecture Advanced Binary Emulation Framework
 #
 
+import json
 import os
 import struct
 import sys
+import tempfile
 import unittest
 
 sys.path.append("..")
@@ -222,7 +224,7 @@ class WineStartupTest(unittest.TestCase):
         self.assertIsNone(startup.blocker)
         self.assertEqual(ql.os.exit_code, 1)
 
-    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'', fresh: bool = True) -> tuple:
+    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'', fresh: bool = True, machine=None) -> tuple:
         path = os.path.join(WINE_ROOTFS, 'bin', name)
 
         if not os.path.isfile(path):
@@ -234,7 +236,19 @@ class WineStartupTest(unittest.TestCase):
         if fresh and os.path.exists(diff):
             os.remove(diff)
 
-        ql = Qiling([path, *args], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
+        profile = WINE_PROFILE
+
+        if machine is not None:
+            # a machine file for this run
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+
+            with open(os.path.join(directory.name, 'machine.json'), 'w') as f:
+                json.dump(machine, f)
+
+            profile = {'WINE': {**WINE_PROFILE['WINE'], 'machine_file': os.path.join(directory.name, 'machine.json')}}
+
+        ql = Qiling([path, *args], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=profile)
         ql.os.stdin = SimpleInStream(0)
         ql.os.stdin.write(stdin)
         ql.os.stdout = SimpleOutStream(1)
@@ -415,6 +429,38 @@ class WineStartupTest(unittest.TestCase):
 
         for display in ('Windows Event Log', 'DNS Client', 'Remote Procedure Call (RPC)'):
             self.assertIn(display, text)
+
+    def test_the_machine_file_decides_which_services_run_and_what_the_registry_and_environment_hold(self):
+        machine = {
+            'services': [{'name': 'OnlyOne', 'display': 'The Only Service One', 'type': 'own'}, {'name': 'Asleep', 'display': 'Sleeping Service', 'running': False}],
+            'add_services': [{'name': 'Late', 'display': 'Late Addition'}],
+            'registry': {'HKLM\\SOFTWARE\\QlMachine': {'Owner': 'Somebody Else', 'Count': 7}},
+            'environment': {'QLMADE': 'up'}
+        }
+
+        # the services that run are those of the file, and none of the default ones
+        _, output = self.run_wine_program('net.exe', 'start', machine=machine)
+        text = output.decode()
+
+        self.assertIn('The Only Service One', text)
+        self.assertIn('Late Addition', text)
+        self.assertNotIn('Sleeping Service', text)
+        self.assertNotIn('Windows Event Log', text)
+
+        # the values of the registry, of every type there is a way to say
+        _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\SOFTWARE\\QlMachine', machine=machine)
+
+        self.assertIn(b'Owner    REG_SZ    Somebody Else', output)
+        self.assertIn(b'Count    REG_DWORD    0x7', output)
+
+        # and the environment of the program
+        ql, output = self.run_wine_program('cmd.exe', stdin=b'set QLMADE\r\nexit\r\n', machine=machine)
+
+        self.assertIn(b'QLMADE=up', output)
+
+    def test_a_machine_file_that_is_wrong_stops_the_run_before_it_starts_with_the_reason(self):
+        with self.assertRaisesRegex(Exception, 'unknown entries: servics'):
+            self.run_wine_program('net.exe', 'start', machine={'servics': []})
 
     def test_reg_reads_the_registry_the_overlay_made_for_the_prefix(self):
         _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters', '/v', 'Hostname')

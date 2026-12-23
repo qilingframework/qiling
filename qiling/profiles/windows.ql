@@ -34,6 +34,9 @@ enabled = false
 nlsdir = C:\Windows\System32
 # log every NT syscall (name, first four arguments, status)
 trace_syscalls = false
+# a JSON file with what the machine has that is made up: the services that run, registry values, environment variables
+# (see qiling/os/windows/machine.py and examples/scripts/wine-machine.example.json); the default machine if empty
+machine_file =
 
 [KERNEL]
 pid = 1996

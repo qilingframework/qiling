@@ -25,6 +25,7 @@ from qiling import Qiling
 from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
 from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntnsi, ntregistry, ntsection, ntsync, ntthread, ntuser, scm, wsunix
+from qiling.os.windows.machine import machine_of
 from qiling.os.windows.ntmemory import unix_libraries_of
 from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, REG_TYPES, STATUS_SUCCESS
 from qiling.os.windows.handle import Handle
@@ -222,6 +223,9 @@ class WineStartup:
         # answers the syscalls; register handlers on it
         self.backend = PythonBackend()
 
+        # the services, registry values and environment that are made up, by default or by the file of the profile
+        self.machine = machine_of(ql.os.profile.get('WINE', 'machine_file', fallback=''))
+
         self.trace: list[tuple[int, Optional[str]]] = []
         self.blocker: Optional[tuple[int, Optional[str]]] = None
 
@@ -316,7 +320,14 @@ class WineStartup:
             if not any(existing.casefold() == name.casefold() for existing, _, _ in self.ql.os.registry_manager.values(path)):
                 regconf.write(regconf.canonical_key(path) or path, name, REG_TYPES['REG_SZ'], value)
 
-        scm.seed_services(self.ql)
+        # what the machine file says is there as well, and is the last word
+        for key, values in self.machine.registry.items():
+            key = regconf.canonical_key(key) or key
+
+            for name, value in values.items():
+                regconf.write(key, name, REG_TYPES[value.type], value.data)
+
+        scm.seed_services(self.ql, self.machine.services)
 
     def init_apiset(self) -> None:
         """Point the PEB at the api set schema, the way Wine's unix half does: it is the `.apiset` section of apisetschema.dll"""
@@ -483,6 +494,7 @@ class WineStartup:
             'USERPROFILE': os.userprofile,
             'windir': os.windir
         }
+        env.update(self.machine.environment)
         env.update({str(key): str(value) for key, value in ql.env.items()})
         environment = ''.join(f'{key}={value}\x00' for key, value in env.items()) + '\x00'
 
