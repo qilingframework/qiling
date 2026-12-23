@@ -316,6 +316,8 @@ class WineStartup:
             if not any(existing.casefold() == name.casefold() for existing, _, _ in self.ql.os.registry_manager.values(path)):
                 regconf.write(regconf.canonical_key(path) or path, name, REG_TYPES['REG_SZ'], value)
 
+        scm.seed_services(self.ql)
+
     def init_apiset(self) -> None:
         """Point the PEB at the api set schema, the way Wine's unix half does: it is the `.apiset` section of apisetschema.dll"""
 

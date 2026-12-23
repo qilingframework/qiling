@@ -405,6 +405,17 @@ class WineStartupTest(unittest.TestCase):
 
         self.assertEqual(seen, [])
 
+    def test_net_start_lists_the_services_that_are_running(self):
+        # net asks for the size first, and an enumeration with nothing to list would not have told it there is more
+        ql, output = self.run_wine_program('net.exe', 'start')
+        text = output.decode()
+
+        self.assertEqual(ql.os.exit_code, 0)
+        self.assertIn('The following services are running:', text)
+
+        for display in ('Windows Event Log', 'DNS Client', 'Remote Procedure Call (RPC)'):
+            self.assertIn(display, text)
+
     def test_reg_reads_the_registry_the_overlay_made_for_the_prefix(self):
         _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters', '/v', 'Hostname')
 

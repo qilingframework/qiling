@@ -36,7 +36,9 @@ DEFAULT_DLLS = ('ntdll.dll', 'kernelbase.dll', 'kernel32.dll', 'msvcrt.dll', 'uc
                 'combase.dll', 'coml2.dll', 'dnsapi.dll', 'iphlpapi.dll', 'netapi32.dll', 'netutils.dll', 'nsi.dll', 'ole32.dll', 'rpcrt4.dll',
                 'secur32.dll', 'shcore.dll', 'shell32.dll', 'shlwapi.dll', 'ws2_32.dll',
                 # used by programs that install devices and services
-                'msvcr90.dll', 'newdev.dll', 'setupapi.dll')
+                'msvcr90.dll', 'newdev.dll', 'setupapi.dll',
+                # loaded by user32 for the programs that use it
+                'imm32.dll')
 
 MANIFEST_NAME = 'wine-overlay.json'
 

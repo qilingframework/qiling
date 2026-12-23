@@ -280,6 +280,34 @@ class ScmTest(unittest.TestCase):
         self.assertEqual(query(9), 0)
         self.assertEqual(self.error(), scm.ERROR_INVALID_LEVEL)
 
+    def test_the_default_services_are_made_once_and_run(self):
+        # they belong to the machine, not to a test: they are there, and are put back as they were
+        self.addCleanup(lambda: self.ql.os.__dict__.pop('nt_running_services', None))
+
+        scm.seed_services(self.ql)
+        scm.seed_services(self.ql)
+
+        names = {name for name, _, _, _ in scm.DEFAULT_SERVICES}
+        listed = scm._listed(self.ql, 0x3b, scm.SERVICE_ACTIVE)
+
+        self.assertTrue(names <= set(listed))
+        self.assertEqual(len([name for name in listed if name in names]), len(names))
+
+        values = scm._values(self.ql, 'EventLog')
+        self.assertEqual((values['type'], values['start'], values['displayname']), (0x20, 2, 'Windows Event Log'))
+
+        # a service of the machine is a service like the others
+        manager = self.manager()
+        service = self.open(manager, 'EventLog')
+
+        self.assertEqual(self.status(service)[1], scm.SERVICE_RUNNING)
+
+        # the registry of the test is the one of the emulator: the keys that were made are taken away
+        regconf = self.ql.os.registry_manager.regconf
+
+        for name in names:
+            regconf.remove_key(regconf.canonical_key(scm._key(name)) or scm._key(name))
+
     def test_the_manager_opens_for_the_services_that_are_active_and_not_for_other_databases(self):
         self.assertNotEqual(self.manager(), 0)
         self.assertNotEqual(self.manager('ServicesActive'), 0)

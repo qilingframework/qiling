@@ -78,6 +78,45 @@ class NtServiceHandle:
         self.name = name
 
 
+# the services that a Windows 10 machine is running once it is up, as a fixed set: enough for what a program that lists services expects to
+# find, not a recording of any machine. Name, display name, type (0x20 shares a process, 0x10 has its own) and start type (2 is automatic)
+DEFAULT_SERVICES = (
+    ('BFE', 'Base Filtering Engine', 0x20, 2),
+    ('BrokerInfrastructure', 'Background Tasks Infrastructure Service', 0x20, 2),
+    ('CryptSvc', 'Cryptographic Services', 0x20, 2),
+    ('DcomLaunch', 'DCOM Server Process Launcher', 0x20, 2),
+    ('Dhcp', 'DHCP Client', 0x20, 2),
+    ('Dnscache', 'DNS Client', 0x20, 2),
+    ('EventLog', 'Windows Event Log', 0x20, 2),
+    ('LanmanWorkstation', 'Workstation', 0x20, 2),
+    ('PlugPlay', 'Plug and Play', 0x20, 3),
+    ('Power', 'Power', 0x20, 2),
+    ('ProfSvc', 'User Profile Service', 0x20, 2),
+    ('RpcEptMapper', 'RPC Endpoint Mapper', 0x20, 2),
+    ('RpcSs', 'Remote Procedure Call (RPC)', 0x20, 2),
+    ('SamSs', 'Security Accounts Manager', 0x20, 2),
+    ('Schedule', 'Task Scheduler', 0x20, 2),
+    ('SENS', 'System Event Notification Service', 0x20, 2),
+    ('Winmgmt', 'Windows Management Instrumentation', 0x20, 2),
+)
+
+
+def seed_services(ql: Qiling) -> None:
+    """Make the default services, running, unless the registry has them"""
+
+    regconf = ql.os.registry_manager.regconf
+
+    for name, display, kind, start in DEFAULT_SERVICES:
+        if not _exists(ql, name):
+            key = regconf.canonical_key(_key(name)) or _key(name)
+
+            for value, data, reg_type in (('Type', kind, 'REG_DWORD'), ('Start', start, 'REG_DWORD'), ('ErrorControl', 1, 'REG_DWORD'),
+                                          ('ImagePath', f'C:\\Windows\\System32\\svchost.exe -k {name}', 'REG_EXPAND_SZ'), ('DisplayName', display, 'REG_SZ')):
+                regconf.write(key, value, REG_TYPES[reg_type], data)
+
+        _services(ql).add(name.casefold())
+
+
 def _services(ql: Qiling) -> dict:
     """The services that are running, by name in lower case"""
 
