@@ -86,6 +86,18 @@ def teb_of(ql: Qiling, thread: QlWindowsThread) -> int:
     return thread.teb or ql.loader.TEB.TebAddress
 
 
+# the offset of LastErrorValue in the x64 TEB
+TEB_LAST_ERROR = 0x68
+
+
+def set_last_error(ql: Qiling, error: int) -> int:
+    """Set the last error of the current thread, for a function that fails; returns 0, the result of a function that returns FALSE or NULL"""
+
+    ql.mem.write_ptr(teb_of(ql, ql.os.thread_manager.cur_thread) + TEB_LAST_ERROR, error, 4)
+
+    return 0
+
+
 def nt_get_next_thread(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtGetNextThread(HANDLE Process, HANDLE Thread, ACCESS_MASK Access, ULONG Attributes, ULONG Flags, PHANDLE NewThread)"""
 

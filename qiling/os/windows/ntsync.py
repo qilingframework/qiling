@@ -9,9 +9,13 @@ The objects are plain Python state; a thread that has to wait is blocked by the 
 (`QlWindowsThreadManagement.leave`), and the syscall that makes an object signaled lets the threads that wait for it
 go on. Waits are timed by the clock of the thread manager, which skips ahead when every thread is waiting.
 
-Not supported: named objects (a name gets STATUS_NOT_IMPLEMENTED), alerts and APCs (waits are never alertable).
+Objects may have a name, which is looked up in one flat namespace (a name of a directory of the object namespace, such as \\BaseNamedObjects,
+and the name under it; case is ignored); two programs of a process that ask for the same name get the same object.
+
+Not supported: alerts and APCs (waits are never alertable).
 """
 
+import functools
 import time
 
 from typing import Optional, Sequence
@@ -24,14 +28,15 @@ from qiling.os.windows.const import (
     STATUS_INVALID_PARAMETER,
     STATUS_INVALID_PARAMETER_1,
     STATUS_MUTANT_NOT_OWNED,
-    STATUS_NOT_IMPLEMENTED,
+    STATUS_OBJECT_NAME_EXISTS,
+    STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_SEMAPHORE_LIMIT_EXCEEDED,
     STATUS_SUCCESS,
     STATUS_TIMEOUT
 )
 from qiling.os.windows.handle import Handle
-from qiling.os.windows.nthandles import lookup_handle
+from qiling.os.windows.nthandles import NtDirectoryObject, lookup_handle, read_unicode_string
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 from qiling.os.windows.ntthread import CURRENT_THREAD
 from qiling.os.windows.thread import QlWindowsThread
@@ -198,16 +203,57 @@ def _wait(ql: Qiling, objects: Sequence[NtWaitable], wait_all: bool, timeout: in
     return status
 
 
+def _full_name(ql: Qiling, attributes: int) -> Optional[str]:
+    """The name in OBJECT_ATTRIBUTES, below its root directory if it has one; None for an object that has no name"""
+
+    if not attributes:
+        return None
+
+    name_ptr = ql.mem.read_ptr(attributes + OBJECT_ATTRIBUTES_OBJECT_NAME, 8)
+
+    if not name_ptr:
+        return None
+
+    name = read_unicode_string(ql, name_ptr)
+
+    root = lookup_handle(ql, ql.mem.read_ptr(attributes + 8, 8)) if ql.mem.read_ptr(attributes + 8, 8) else None
+
+    if root is not None and isinstance(root.obj, NtDirectoryObject):
+        name = root.obj.name.rstrip('\\') + '\\' + name
+
+    return name.casefold()
+
+
+def named_objects_of(ql: Qiling) -> dict:
+    objects = getattr(ql.os, 'nt_named_objects', None)
+
+    if objects is None:
+        objects = ql.os.nt_named_objects = {}
+
+    return objects
+
+
 def _create_object(ql: Qiling, handle_ptr: int, access: int, attributes: int, obj: NtWaitable) -> int:
-    if attributes and ql.mem.read_ptr(attributes + OBJECT_ATTRIBUTES_OBJECT_NAME, 8):
-        return STATUS_NOT_IMPLEMENTED
+    name = _full_name(ql, attributes)
+    status = STATUS_SUCCESS
+
+    if name is not None:
+        existing = named_objects_of(ql).get(name)
+
+        if existing is None:
+            named_objects_of(ql)[name] = obj
+        elif type(existing) is not type(obj):
+            return STATUS_OBJECT_TYPE_MISMATCH
+        else:
+            # the object is the one that exists, and the caller is told
+            obj, status = existing, STATUS_OBJECT_NAME_EXISTS
 
     handle = Handle(obj=obj, permissions=access)
     ql.os.handle_manager.append(handle)
 
     ql.mem.write_ptr(handle_ptr, handle.id, 8)
 
-    return STATUS_SUCCESS
+    return status
 
 
 def _object_of(ql: Qiling, value: int, kind: type) -> tuple[int, Optional[NtWaitable]]:
@@ -220,6 +266,28 @@ def _object_of(ql: Qiling, value: int, kind: type) -> tuple[int, Optional[NtWait
         return STATUS_OBJECT_TYPE_MISMATCH, None
 
     return STATUS_SUCCESS, handle.obj
+
+
+def _open_named_object(kind: type, ql: Qiling, args: NtSyscallArgs) -> int:
+    name = _full_name(ql, args[2])
+
+    if name is None:
+        return STATUS_INVALID_PARAMETER
+
+    obj = named_objects_of(ql).get(name)
+
+    if obj is None:
+        return STATUS_OBJECT_NAME_NOT_FOUND
+
+    if not isinstance(obj, kind):
+        return STATUS_OBJECT_TYPE_MISMATCH
+
+    handle = Handle(obj=obj, permissions=args[1] & 0xffffffff)
+    ql.os.handle_manager.append(handle)
+
+    ql.mem.write_ptr(args[0], handle.id, 8)
+
+    return STATUS_SUCCESS
 
 
 def nt_create_event(ql: Qiling, args: NtSyscallArgs) -> int:
@@ -426,6 +494,8 @@ def nt_delay_execution(ql: Qiling, args: NtSyscallArgs) -> Optional[int]:
 
 def register(backend: PythonBackend) -> None:
     backend.register('NtCreateEvent')(nt_create_event)
+    for name, kind in (('NtOpenEvent', NtEvent), ('NtOpenMutant', NtMutant), ('NtOpenSemaphore', NtSemaphore)):
+        backend.register(name)(functools.partial(_open_named_object, kind))
     backend.register('NtSetEvent')(nt_set_event)
     backend.register('NtResetEvent')(nt_reset_event)
     backend.register('NtClearEvent')(nt_clear_event)

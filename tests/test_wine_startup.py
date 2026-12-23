@@ -13,7 +13,7 @@ sys.path.append("..")
 from qiling import Qiling
 from qiling.const import QL_INTERCEPT, QL_VERBOSE
 from qiling.extensions.pipe import SimpleInStream, SimpleOutStream
-from qiling.os.windows.api import LPCSTR
+from qiling.os.windows.api import HANDLE, LPCSTR
 from qiling.os.windows.fncc import MS64, winsdkapi
 from qiling.os.windows.wine_startup import TEB_SIZE, WineStartup
 
@@ -222,11 +222,17 @@ class WineStartupTest(unittest.TestCase):
         self.assertIsNone(startup.blocker)
         self.assertEqual(ql.os.exit_code, 1)
 
-    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'') -> tuple:
+    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'', fresh: bool = True) -> tuple:
         path = os.path.join(WINE_ROOTFS, 'bin', name)
 
         if not os.path.isfile(path):
             self.skipTest(f'{name} is not in the bin directory of the rootfs: copy it from usr/lib/x86_64-linux-gnu/wine/x86_64-windows of libwine')
+
+        # what the program changed in the registry in another run is not there for this one
+        diff = os.path.join(WINE_ROOTFS, 'registry', f'{name}_diff.json')
+
+        if fresh and os.path.exists(diff):
+            os.remove(diff)
 
         ql = Qiling([path, *args], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
         ql.os.stdin = SimpleInStream(0)
@@ -329,6 +335,70 @@ class WineStartupTest(unittest.TestCase):
 
         self.assertIn(b'could not find host nosuch.example', output)
         self.assertEqual(ql.os.exit_code, 1)
+
+    def test_sc_creates_queries_starts_and_deletes_a_service_of_the_emulated_service_manager(self):
+        # the service control manager is the emulator's: advapi32 would ask services.exe, over RPC. Runs of sc share what they
+        # write to the registry, as runs of one program do, which is how a service made by one is there for the next
+        self.run_wine_program('sc.exe', 'delete', 'QlWineSvc')
+
+        ql, output = self.run_wine_program('sc.exe', 'create', 'QlWineSvc', 'binPath=', 'C:\\Windows\\x.sys', 'type=', 'kernel', 'start=', 'demand', fresh=False)
+        self.assertEqual(ql.os.exit_code, 0)
+
+        ql, output = self.run_wine_program('sc.exe', 'query', 'QlWineSvc', fresh=False)
+        self.assertEqual(ql.os.exit_code, 0)
+        self.assertIn(b'TYPE               : 1', output)
+        self.assertIn(b'STATE              : 1  STOPPED', output)
+
+        # starting marks it running: the driver is not run
+        _, output = self.run_wine_program('sc.exe', 'start', 'QlWineSvc', fresh=False)
+        self.assertIn(b'STATE              : 4  RUNNING', output)
+
+        # creating it again fails, with ERROR_SERVICE_EXISTS
+        ql, _ = self.run_wine_program('sc.exe', 'create', 'QlWineSvc', 'binPath=', 'C:\\Windows\\x.sys', fresh=False)
+        self.assertEqual(ql.os.exit_code, 0x431)
+
+        ql, _ = self.run_wine_program('sc.exe', 'delete', 'QlWineSvc', fresh=False)
+        self.assertEqual(ql.os.exit_code, 0)
+
+        ql, _ = self.run_wine_program('sc.exe', 'query', 'QlWineSvc', fresh=False)
+        self.assertEqual(ql.os.exit_code, 0x424)       # ERROR_SERVICE_DOES_NOT_EXIST
+
+    def test_a_hook_sees_the_calls_the_emulator_answers_and_a_call_hook_of_the_user_takes_its_place(self):
+        path = os.path.join(WINE_ROOTFS, 'bin', 'sc.exe')
+
+        if not os.path.isfile(path):
+            self.skipTest('sc.exe is not in the bin directory of the rootfs')
+
+        def run(*hooks) -> list:
+            diff = os.path.join(WINE_ROOTFS, 'registry', 'sc.exe_diff.json')
+
+            if os.path.exists(diff):
+                os.remove(diff)
+
+            ql = Qiling([path, 'create', 'QlHookSvc', 'binPath=', 'C:\\x.sys'], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
+            seen = []
+
+            for name, intercept, handler in hooks:
+                ql.os.set_api(name, handler(seen), intercept)
+
+            ql.run(timeout=120_000_000)
+
+            return seen
+
+        # watching: the emulated function is entered, with the parameters of its prototype, and returns a handle
+        seen = run(('CreateServiceW', QL_INTERCEPT.ENTER, lambda seen: lambda ql, address, params: seen.append(('enter', params['lpServiceName']))),
+                   ('CreateServiceW', QL_INTERCEPT.EXIT, lambda seen: lambda ql, address, params, retval: seen.append(('exit', retval != 0))))
+
+        self.assertEqual(seen, [('enter', 'QlHookSvc'), ('exit', True)])
+
+        # replacing: the program's own handler answers, and nothing is made
+        @winsdkapi(cc=MS64, params={'hSCManager': HANDLE})
+        def refuse(ql, address, params):
+            return 0
+
+        seen = run(('CreateServiceW', QL_INTERCEPT.CALL, lambda seen: refuse), ('OpenServiceW', QL_INTERCEPT.ENTER, lambda seen: lambda ql, address, params: seen.append('open')))
+
+        self.assertEqual(seen, [])
 
     def test_reg_reads_the_registry_the_overlay_made_for_the_prefix(self):
         _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters', '/v', 'Hostname')

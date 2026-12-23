@@ -38,6 +38,7 @@ from qiling.os.windows.const import (
     STATUS_INVALID_PARAMETER,
     STATUS_INVALID_VIEW_SIZE,
     STATUS_MAPPED_ALIGNMENT,
+    STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_NOT_SAME_DEVICE,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_SUCCESS
@@ -259,6 +260,12 @@ def nt_map_view_of_section(ql: Qiling, args: NtSyscallArgs) -> int:
     return status
 
 
+def nt_open_section(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtOpenSection(PHANDLE Section, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes): sections that have a name are not supported"""
+
+    return STATUS_OBJECT_NAME_NOT_FOUND
+
+
 def nt_are_mapped_files_the_same(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtAreMappedFilesTheSame(PVOID Address1, PVOID Address2): whether two addresses are in views of the same file. Only the
     images the emulator knows of (`ql.loader.images`) have a file to tell."""
@@ -334,6 +341,7 @@ def nt_query_section(ql: Qiling, args: NtSyscallArgs) -> int:
 def register(backend: PythonBackend) -> None:
     backend.register('NtCreateSection')(nt_create_section)
     backend.register('NtMapViewOfSection')(nt_map_view_of_section)
+    backend.register('NtOpenSection')(nt_open_section)
     backend.register('NtAreMappedFilesTheSame')(nt_are_mapped_files_the_same)
     backend.register('NtUnmapViewOfSection')(nt_unmap_view_of_section)
     backend.register('NtQuerySection')(nt_query_section)

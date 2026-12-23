@@ -3,6 +3,7 @@
 # Cross Platform and Multi Architecture Advanced Binary Emulation Framework
 #
 
+import struct
 import sys
 import unittest
 
@@ -16,20 +17,22 @@ from qiling.os.windows.const import (
     STATUS_INVALID_PARAMETER,
     STATUS_INVALID_PARAMETER_1,
     STATUS_MUTANT_NOT_OWNED,
-    STATUS_NOT_IMPLEMENTED,
+    STATUS_OBJECT_NAME_EXISTS,
+    STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_SEMAPHORE_LIMIT_EXCEEDED,
     STATUS_SUCCESS,
     STATUS_TIMEOUT
 )
 from qiling.os.windows.handle import Handle, HandleManager
+from qiling.os.windows.nthandles import NtDirectoryObject
 from qiling.os.windows.ntsync import NOTIFICATION_EVENT, SYNCHRONIZATION_EVENT, WAIT_ALL, WAIT_ANY, NtEvent, NtMutant, register
 from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
 from qiling.os.windows.thread import QlWindowsThread
 
 TABLE = {number: name for number, name in enumerate((
     'NtCreateEvent', 'NtSetEvent', 'NtResetEvent', 'NtClearEvent', 'NtPulseEvent', 'NtCreateMutant', 'NtReleaseMutant',
-    'NtWaitForSingleObject', 'NtWaitForMultipleObjects', 'NtDelayExecution', 'NtCreateSemaphore', 'NtReleaseSemaphore'), start=0x100)}
+    'NtWaitForSingleObject', 'NtWaitForMultipleObjects', 'NtDelayExecution', 'NtCreateSemaphore', 'NtReleaseSemaphore', 'NtOpenEvent', 'NtOpenMutant'), start=0x100)}
 NUMBER = {name: number for number, name in TABLE.items()}
 
 
@@ -148,18 +151,50 @@ class NtSyncTest(unittest.TestCase):
         self.assertEqual(self.syscall('NtResetEvent', 0x1234, 0), STATUS_INVALID_HANDLE)
         self.assertEqual(self.syscall('NtPulseEvent', mutant, 0), STATUS_OBJECT_TYPE_MISMATCH)
 
-    def test_objects_with_a_name_are_not_supported(self):
-        attributes = self.DATA + 0x100
-        self.ql.mem.write(attributes, b'\x00' * 0x30)
-        self.ql.mem.write_ptr(attributes + 0x10, self.DATA + 0x140, 8)
+    def named(self, name: str, root: int = 0) -> int:
+        """OBJECT_ATTRIBUTES with a name, below a directory of the object namespace if there is a handle for it"""
 
-        self.assertEqual(self.syscall('NtCreateEvent', self.HANDLE, 0, attributes, NOTIFICATION_EVENT, stack=(0,)), STATUS_NOT_IMPLEMENTED)
-        self.assertEqual(self.syscall('NtCreateMutant', self.HANDLE, 0, attributes, 0), STATUS_NOT_IMPLEMENTED)
+        encoded = name.encode('utf-16le')
+        self.ql.mem.write(self.DATA + 0x160, encoded)
+        self.ql.mem.write(self.DATA + 0x130, struct.pack('<HHIQ', len(encoded), len(encoded), 0, self.DATA + 0x160))
+        self.ql.mem.write(self.DATA + 0x100, struct.pack('<IIQQ', 0x30, 0, root, self.DATA + 0x130) + b'\x00' * 16)
 
-        # no handle was made
-        self.assertEqual(len(self.manager.handles), len(HandleManager().handles))
+        return self.DATA + 0x100
 
-    # semaphores
+    def test_objects_with_a_name_are_shared_by_whoever_asks_for_that_name_whatever_its_case(self):
+        self.assertEqual(self.syscall('NtCreateEvent', self.HANDLE, 0, self.named('\\BaseNamedObjects\\Shared'), NOTIFICATION_EVENT, stack=(0,)), STATUS_SUCCESS)
+        first = self.ql.mem.read_ptr(self.HANDLE, 8)
+
+        # the second creation gets the same object, and is told that it existed
+        self.assertEqual(self.syscall('NtCreateEvent', self.HANDLE, 0, self.named('\\basenamedobjects\\SHARED'), NOTIFICATION_EVENT, stack=(1,)), STATUS_OBJECT_NAME_EXISTS)
+        second = self.ql.mem.read_ptr(self.HANDLE, 8)
+
+        self.assertNotEqual(first, second)
+        self.assertIs(self.manager.get(first).obj, self.manager.get(second).obj)
+
+        # and so is the one that opens it
+        self.assertEqual(self.syscall('NtOpenEvent', self.HANDLE, 0, self.named('\\BaseNamedObjects\\shared')), STATUS_SUCCESS)
+        self.assertIs(self.manager.get(self.ql.mem.read_ptr(self.HANDLE, 8)).obj, self.manager.get(first).obj)
+
+        # it is not signaled, as the first creation said
+        self.assertEqual(self.wait(second), STATUS_TIMEOUT)
+
+    def test_a_name_under_a_directory_handle_is_below_that_directory(self):
+        directory = self.add(NtDirectoryObject('\\BaseNamedObjects'))
+
+        self.assertEqual(self.syscall('NtCreateMutant', self.HANDLE, 0, self.named('Under', directory), 0), STATUS_SUCCESS)
+        self.assertEqual(self.syscall('NtOpenMutant', self.HANDLE, 0, self.named('\\BaseNamedObjects\\under')), STATUS_SUCCESS)
+
+    def test_a_name_that_nothing_has_is_not_found_and_a_name_has_one_kind_of_object(self):
+        self.assertEqual(self.syscall('NtOpenEvent', self.HANDLE, 0, self.named('\\BaseNamedObjects\\Nothing')), STATUS_OBJECT_NAME_NOT_FOUND)
+        self.assertEqual(self.syscall('NtOpenEvent', self.HANDLE, 0, 0), STATUS_INVALID_PARAMETER)
+
+        self.assertEqual(self.syscall('NtCreateMutant', self.HANDLE, 0, self.named('\\BaseNamedObjects\\Kind'), 0), STATUS_SUCCESS)
+
+        self.assertEqual(self.syscall('NtOpenEvent', self.HANDLE, 0, self.named('\\BaseNamedObjects\\Kind')), STATUS_OBJECT_TYPE_MISMATCH)
+        self.assertEqual(self.syscall('NtCreateEvent', self.HANDLE, 0, self.named('\\BaseNamedObjects\\Kind'), NOTIFICATION_EVENT, stack=(0,)), STATUS_OBJECT_TYPE_MISMATCH)
+
+        # semaphores
 
     def test_a_semaphore_lets_as_many_waits_through_as_its_count(self):
         self.assertEqual(self.syscall('NtCreateSemaphore', self.HANDLE, 0x1f0003, 0, 2, stack=(3,)), STATUS_SUCCESS)

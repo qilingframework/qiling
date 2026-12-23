@@ -14,7 +14,8 @@ from qiling import Qiling
 from qiling.const import QL_VERBOSE
 from qiling.os.windows.const import ERROR_CLIPBOARD_NOT_OPEN, STATUS_SUCCESS, STATUS_UNSUCCESSFUL
 from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
-from qiling.os.windows.ntuser import STATUS_WIN32, TEB_LAST_ERROR, register
+from qiling.os.windows.ntthread import TEB_LAST_ERROR
+from qiling.os.windows.ntuser import STATUS_WIN32, register
 from qiling.os.windows.thread import QlWindowsThread
 
 NAMES = (

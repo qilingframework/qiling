@@ -17,6 +17,7 @@ from qiling.os.windows.const import (
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
+    STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_SUCCESS
 )
 from qiling.os.windows.handle import Handle
@@ -151,7 +152,46 @@ def nt_query_object(ql: Qiling, args: NtSyscallArgs) -> int:
     return STATUS_SUCCESS
 
 
+# the directories of the object namespace that exist (all that is in them are the objects of the emulator, and the named ones are not supported)
+OBJECT_DIRECTORIES = ('\\', '\\basenamedobjects', '\\sessions\\1\\basenamedobjects', '\\rpc control', '\\knowndlls', '\\device', '\\driver')
+
+
+class NtDirectoryObject(NtCloseable):
+    """What a handle to a directory of the object namespace refers to"""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def close(self) -> None:
+        pass
+
+
+def read_unicode_string(ql: Qiling, pointer: int) -> str:
+    """The text of the UNICODE_STRING at `pointer`"""
+
+    length, buffer = ql.mem.read_ptr(pointer, 2), ql.mem.read_ptr(pointer + 8, 8)
+
+    return bytes(ql.mem.read(buffer, length)).decode('utf-16le')
+
+
+def nt_open_directory_object(ql: Qiling, args: NtSyscallArgs) -> int:
+    """NtOpenDirectoryObject(PHANDLE Directory, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes)"""
+
+    name = read_unicode_string(ql, ql.mem.read_ptr(args[2] + 0x10, 8)) if args[2] and ql.mem.read_ptr(args[2] + 0x10, 8) else ''
+
+    if name.casefold().rstrip('\\') not in OBJECT_DIRECTORIES and name != '\\':
+        return STATUS_OBJECT_NAME_NOT_FOUND
+
+    handle = Handle(obj=NtDirectoryObject(name), name=name, permissions=args[1] & 0xffffffff)
+    ql.os.handle_manager.append(handle)
+
+    ql.mem.write_ptr(args[0], handle.id, 8)
+
+    return STATUS_SUCCESS
+
+
 def register(backend: PythonBackend) -> None:
+    backend.register('NtOpenDirectoryObject')(nt_open_directory_object)
     backend.register('NtClose')(nt_close)
     backend.register('NtDuplicateObject')(nt_duplicate_object)
     backend.register('NtQueryObject')(nt_query_object)

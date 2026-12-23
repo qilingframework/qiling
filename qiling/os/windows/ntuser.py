@@ -20,12 +20,9 @@ from typing import Optional
 from qiling import Qiling
 from qiling.os.windows.const import ERROR_CLIPBOARD_NOT_OPEN, STATUS_SUCCESS, STATUS_UNSUCCESSFUL
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend, Wide
-from qiling.os.windows.ntthread import teb_of
+from qiling.os.windows.ntthread import set_last_error
 
 ERROR_ACCESS_DENIED = 5
-
-# the offset of LastErrorValue in the x64 TEB
-TEB_LAST_ERROR = 0x68
 
 # NTSTATUS that carries a Win32 error, as wine's server returns them
 STATUS_WIN32 = 0xc0010000
@@ -54,14 +51,6 @@ def clipboard_of(ql: Qiling) -> NtClipboard:
     return clipboard
 
 
-def _fail(ql: Qiling, error: int) -> int:
-    """Set the last error of the current thread, for a function that returns FALSE or NULL"""
-
-    ql.mem.write_ptr(teb_of(ql, ql.os.thread_manager.cur_thread) + TEB_LAST_ERROR, error, 4)
-
-    return 0
-
-
 def _is_open(ql: Qiling) -> bool:
     return clipboard_of(ql).owner is ql.os.thread_manager.cur_thread
 
@@ -80,7 +69,7 @@ def nt_user_open_clipboard(ql: Qiling, args: NtSyscallArgs) -> int:
     thread = ql.os.thread_manager.cur_thread
 
     if clipboard.owner not in (None, thread):
-        return _fail(ql, ERROR_ACCESS_DENIED)
+        return set_last_error(ql, ERROR_ACCESS_DENIED)
 
     clipboard.owner = thread
     clipboard.window = args[0]
@@ -92,7 +81,7 @@ def nt_user_close_clipboard(ql: Qiling, args: NtSyscallArgs) -> int:
     """BOOL NtUserCloseClipboard()"""
 
     if not _is_open(ql):
-        return _fail(ql, ERROR_CLIPBOARD_NOT_OPEN)
+        return set_last_error(ql, ERROR_CLIPBOARD_NOT_OPEN)
 
     clipboard_of(ql).owner = None
 
@@ -103,7 +92,7 @@ def nt_user_empty_clipboard(ql: Qiling, args: NtSyscallArgs) -> int:
     """BOOL NtUserEmptyClipboard()"""
 
     if not _is_open(ql):
-        return _fail(ql, ERROR_CLIPBOARD_NOT_OPEN)
+        return set_last_error(ql, ERROR_CLIPBOARD_NOT_OPEN)
 
     clipboard = clipboard_of(ql)
     clipboard.formats.clear()
@@ -159,7 +148,7 @@ def nt_user_get_clipboard_data(ql: Qiling, args: NtSyscallArgs) -> Optional[int]
     format, params = args[0] & 0xffffffff, args[1]
 
     if not _is_open(ql):
-        return Wide(_fail(ql, ERROR_CLIPBOARD_NOT_OPEN))
+        return Wide(set_last_error(ql, ERROR_CLIPBOARD_NOT_OPEN))
 
     entry = clipboard_of(ql).formats.get(format)
 

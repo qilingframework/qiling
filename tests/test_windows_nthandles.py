@@ -11,13 +11,14 @@ sys.path.append("..")
 
 from qiling import Qiling
 from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
-from qiling.os.windows.const import STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE, STATUS_SUCCESS
+from qiling.os.windows.const import STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SUCCESS
 from qiling.os.windows.handle import Handle, HandleManager
 from qiling.os.windows.nthandles import (
     DUPLICATE_CLOSE_SOURCE,
     DUPLICATE_SAME_ACCESS,
     OBJECT_BASIC_INFORMATION,
     OBJECT_NAME_INFORMATION,
+    NtDirectoryObject,
     STATUS_INVALID_INFO_CLASS,
     register
 )
@@ -26,8 +27,9 @@ from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, Pyt
 NTCLOSE = 0x16
 NTDUPLICATEOBJECT = 0x3c
 NTQUERYOBJECT = 0x10
+NTOPENDIRECTORY = 0x58
 
-TABLE = {NTCLOSE: 'NtClose', NTDUPLICATEOBJECT: 'NtDuplicateObject', NTQUERYOBJECT: 'NtQueryObject'}
+TABLE = {NTCLOSE: 'NtClose', NTDUPLICATEOBJECT: 'NtDuplicateObject', NTQUERYOBJECT: 'NtQueryObject', NTOPENDIRECTORY: 'NtOpenDirectoryObject'}
 
 CURRENT_PROCESS = 0xffffffffffffffff     # pseudo handle -1
 CURRENT_THREAD  = 0xfffffffffffffffe     # pseudo handle -2
@@ -207,6 +209,27 @@ class NtHandlesTest(unittest.TestCase):
 
         self.assertEqual(self.query(handle.id, 0x7f), STATUS_INVALID_INFO_CLASS)
         self.assertEqual(self.query(0x1234, OBJECT_BASIC_INFORMATION), STATUS_INVALID_HANDLE)
+
+
+    def test_the_directories_of_the_object_namespace_open_and_others_are_not_found(self):
+        def open_directory(name: str) -> int:
+            encoded = name.encode('utf-16le')
+            self.ql.mem.write(self.DATA + 0x100, encoded)
+            self.ql.mem.write(self.DATA + 0x80, struct.pack('<HHIQ', len(encoded), len(encoded), 0, self.DATA + 0x100))
+            self.ql.mem.write(self.DATA + 0x40, struct.pack('<IIQQ', 0x30, 0, 0, self.DATA + 0x80) + b'\x00' * 16)
+
+            return self.syscall(NTOPENDIRECTORY, self.DATA, 0x3, self.DATA + 0x40)
+
+        for name in ('\\BaseNamedObjects', '\\baseNamedObjects\\', '\\RPC Control', '\\'):
+            self.assertEqual(open_directory(name), STATUS_SUCCESS, name)
+
+            handle = self.manager.get(self.ql.mem.read_ptr(self.DATA, 8))
+            self.assertIsInstance(handle.obj, NtDirectoryObject)
+
+        self.assertEqual(open_directory('\\NoSuchDirectory'), STATUS_OBJECT_NAME_NOT_FOUND)
+
+        # closing it is closing any handle
+        self.assertEqual(self.syscall(NTCLOSE, handle.id), STATUS_SUCCESS)
 
 
 if __name__ == "__main__":

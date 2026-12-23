@@ -34,7 +34,9 @@ from typing import Iterable, Mapping, Optional, Sequence
 
 DEFAULT_DLLS = ('ntdll.dll', 'kernelbase.dll', 'kernel32.dll', 'msvcrt.dll', 'ucrtbase.dll', 'vcruntime140.dll', 'apisetschema.dll', 'user32.dll', 'win32u.dll', 'gdi32.dll', 'advapi32.dll', 'sechost.dll',
                 'combase.dll', 'coml2.dll', 'dnsapi.dll', 'iphlpapi.dll', 'netapi32.dll', 'netutils.dll', 'nsi.dll', 'ole32.dll', 'rpcrt4.dll',
-                'secur32.dll', 'shcore.dll', 'shell32.dll', 'shlwapi.dll', 'ws2_32.dll')
+                'secur32.dll', 'shcore.dll', 'shell32.dll', 'shlwapi.dll', 'ws2_32.dll',
+                # used by programs that install devices and services
+                'msvcr90.dll', 'newdev.dll', 'setupapi.dll')
 
 MANIFEST_NAME = 'wine-overlay.json'
 
