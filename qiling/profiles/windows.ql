@@ -51,7 +51,7 @@ current_path = C:\
 majorVersion = 10
 minorVersion = 0
 productType = 1
-language = 1093
+language = 1033
 VER_SERVICEPACKMAJOR = 0
 computername = qilingpc
 permission = root
@@ -63,7 +63,7 @@ csrss.exe = 1239
 [USER]
 username = Qiling
 sid = S-1-5-21-1844237615-4156203213-2253684033-1001
-language = 1093
+language = 1033
 
 [PATH]
 systemdrive = C:\
