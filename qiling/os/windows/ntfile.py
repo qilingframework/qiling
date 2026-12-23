@@ -146,6 +146,10 @@ class NtFile(NtCloseable):
                 pass
 
 
+# the objects that a name of the device namespace (\\Device\\Afd) opens, by the name in lower case: a function of the emulator that makes the object
+# the handle refers to
+DEVICE_NAMESPACE: dict = {}
+
 # the devices that a DOS name (\\\\.\\Nsi) opens, which have no file: the network store interface, that iphlpapi talks to
 DEVICES = ('nsi',)
 
@@ -261,6 +265,9 @@ def _resolve(ql: Qiling, attributes: int) -> tuple[int, Optional[str]]:
         if name.startswith(prefix):
             return STATUS_SUCCESS, name[len(prefix):]
 
+    if name.casefold() in DEVICE_NAMESPACE:
+        return STATUS_SUCCESS, name
+
     # other namespaces (devices, pipes...) are not supported
     return STATUS_OBJECT_PATH_NOT_FOUND, None
 
@@ -270,6 +277,14 @@ def _open(ql: Qiling, handle_ptr: int, access: int, attributes: int, iosb: int, 
 
     if status != STATUS_SUCCESS:
         return set_io_status(ql, iosb, status)
+
+    if dos_path.casefold() in DEVICE_NAMESPACE:
+        handle = Handle(obj=DEVICE_NAMESPACE[dos_path.casefold()](ql), name=dos_path, permissions=access)
+        ql.os.handle_manager.append(handle)
+
+        ql.mem.write_ptr(handle_ptr, handle.id, 8)
+
+        return set_io_status(ql, iosb, STATUS_SUCCESS, FILE_OPENED)
 
     if dos_path.casefold() in DEVICES:
         handle = Handle(obj=NtDevice(dos_path.casefold()), name=dos_path, permissions=access)

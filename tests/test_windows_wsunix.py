@@ -13,7 +13,18 @@ from qiling import Qiling
 from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
 from qiling.os.windows.machine import Adapter, Machine
 from qiling.os.windows.wsunix import (
+    AI_CANONNAME,
+    AI_NUMERICHOST,
+    AI_PASSIVE,
     ERROR_INSUFFICIENT_BUFFER,
+    NI_NAMEREQD,
+    NI_NUMERICHOST,
+    NI_NUMERICSERV,
+    WS_UNIX_GETADDRINFO,
+    WS_UNIX_GETHOSTBYADDR,
+    WS_UNIX_GETNAMEINFO,
+    WSAEAFNOSUPPORT,
+    WSATYPE_NOT_FOUND,
     HOSTENT_FORMAT,
     HOSTENT_SIZE,
     DNS_ERROR_NO_DNS_SERVERS,
@@ -77,10 +88,24 @@ class WsUnixTest(unittest.TestCase):
         self.assertEqual(self.lookup('192.168.1.7'), 0)
         self.assertEqual(self.host(), ('192.168.1.7', 2, 4, [bytes([192, 168, 1, 7])]))
 
-    def test_localhost_and_the_name_of_the_computer_are_the_loopback_address(self):
-        for name in ('localhost', 'LOCALHOST', self.ql.os.profile.get('SYSTEM', 'computername')):
+    def test_localhost_is_the_loopback_address_and_the_name_of_the_computer_is_the_address_of_its_adapter(self):
+        for name in ('localhost', 'LOCALHOST'):
             self.assertEqual(self.lookup(name), 0, name)
             self.assertEqual(self.host()[3], [b'\x7f\x00\x00\x01'], name)
+
+        for name in (self.ql.os.profile.get('SYSTEM', 'computername'), self.ql.os.profile.get('SYSTEM', 'computername').upper() + '.'):
+            self.assertEqual(self.lookup(name), 0, name)
+            self.assertEqual(self.host()[3], [bytes([192, 168, 1, 50])], name)
+
+    def test_the_hosts_of_the_machine_resolve_and_nothing_else_does(self):
+        machine = Machine()
+        machine.hosts = {'update.example.com': '203.0.113.7'}
+        self.ql.os.machine = machine
+        self.addCleanup(delattr, self.ql.os, 'machine')
+
+        self.assertEqual(self.lookup('Update.Example.com'), 0)
+        self.assertEqual(self.host()[3], [bytes([203, 0, 113, 7])])
+        self.assertEqual(self.lookup('other.example.com'), WSAHOST_NOT_FOUND)
 
     def test_other_names_are_not_found(self):
         self.assertEqual(self.lookup('nosuch.example'), WSAHOST_NOT_FOUND)
@@ -92,6 +117,112 @@ class WsUnixTest(unittest.TestCase):
         self.assertGreater(needed, 16)
 
         self.assertEqual(self.lookup('localhost', room=needed), 0)
+
+    # --- getaddrinfo, gethostbyaddr and getnameinfo, with room of their own
+
+    AREA = 0x30000000
+
+    def area(self) -> int:
+        if not self.ql.mem.is_mapped(self.AREA, 0x1000):
+            self.ql.mem.map(self.AREA, 0x4000)
+
+        self.ql.mem.write(self.AREA, b'\x00' * 0x4000)
+
+        return self.AREA
+
+    def addrinfo(self, node, service=None, flags=0, family=0, kind=0, room=0x400) -> tuple:
+        base = self.area()
+        ql = self.ql
+
+        strings = {}
+
+        for name, value in (('node', node), ('service', service)):
+            if value is not None:
+                strings[name] = base + 0x100 + len(strings) * 0x80
+                ql.mem.write(strings[name], value.encode() + b'\x00')
+
+        hints = base + 0x200
+        ql.mem.write(hints, struct.pack('<iiii', flags, family, kind, 0))
+        ql.mem.write_ptr(base + 0x240, room, 4)
+        ql.mem.write(base, struct.pack('<QQQQQ', strings.get('node', 0), strings.get('service', 0), hints, base + 0x1000, base + 0x240))
+
+        status = WS2_32[WS_UNIX_GETADDRINFO](ql, base)
+
+        entries = []
+        at = base + 0x1000
+
+        while status == 0 and at:
+            flags_, family_, kind_, protocol_, length, canon, addr, following = struct.unpack('<iiiiQQQQ', bytes(ql.mem.read(at, 48)))
+            _, port, ip = struct.unpack('<HH4s', bytes(ql.mem.read(addr, 8)))
+            entries.append((family_, kind_, protocol_, length, struct.unpack('>H', struct.pack('<H', port))[0], '.'.join(str(b) for b in ip), ql.mem.string(canon) if canon else None))
+            at = following
+
+        return status, entries
+
+    def test_getaddrinfo_gives_an_entry_for_each_kind_of_socket_unless_one_is_asked_for(self):
+        status, entries = self.addrinfo('localhost', 'http')
+
+        self.assertEqual(status, 0)
+        self.assertEqual(entries, [(2, 1, 6, 16, 80, '127.0.0.1', None), (2, 2, 17, 16, 80, '127.0.0.1', None), (2, 3, 0, 16, 80, '127.0.0.1', None)])
+
+        self.assertEqual(self.addrinfo('127.0.0.5', '8080', kind=1)[1], [(2, 1, 6, 16, 8080, '127.0.0.5', None)])
+
+    def test_getaddrinfo_names_the_machine_and_says_what_it_does_not_know(self):
+        self.assertEqual(self.addrinfo('localhost', None, flags=AI_CANONNAME, kind=1)[1], [(2, 1, 6, 16, 0, '127.0.0.1', 'localhost')])
+
+        # no node is the loopback, or any address for a server
+        self.assertEqual(self.addrinfo(None, '80', kind=1)[1][0][5], '127.0.0.1')
+        self.assertEqual(self.addrinfo(None, '80', flags=AI_PASSIVE, kind=1)[1][0][5], '0.0.0.0')
+
+        self.assertEqual(self.addrinfo('nosuch.example', '80')[0], WSAHOST_NOT_FOUND)
+        self.assertEqual(self.addrinfo('localhost', 'nosuchservice')[0], WSATYPE_NOT_FOUND)
+        self.assertEqual(self.addrinfo('localhost', '80', family=23)[0], WSAEAFNOSUPPORT)
+        self.assertEqual(self.addrinfo('localhost', '80', flags=AI_NUMERICHOST)[0], WSAHOST_NOT_FOUND)
+
+    def test_getaddrinfo_with_too_little_room_says_how_much_there_has_to_be(self):
+        status, _ = self.addrinfo('localhost', '80', room=10)
+
+        self.assertEqual(status, ERROR_INSUFFICIENT_BUFFER)
+        self.assertEqual(self.ql.mem.read_ptr(self.AREA + 0x240, 4), 3 * (48 + 16))
+
+    def test_an_address_has_a_name_when_the_machine_knows_one(self):
+        machine = Machine()
+        machine.hosts = {'update.example.com': '203.0.113.7'}
+        self.ql.os.machine = machine
+        self.addCleanup(delattr, self.ql.os, 'machine')
+
+        base = self.area()
+
+        def by_address(address: bytes) -> int:
+            self.ql.mem.write(base + 0x100, address)
+            self.ql.mem.write_ptr(base + 0x80, 0x400, 4)
+            self.ql.mem.write(base, struct.pack('<QiiQQ', base + 0x100, 4, 2, base + 0x1000, base + 0x80))
+
+            return WS2_32[WS_UNIX_GETHOSTBYADDR](self.ql, base)
+
+        self.assertEqual(by_address(bytes([203, 0, 113, 7])), 0)
+        name_ptr, = struct.unpack_from('<Q', bytes(self.ql.mem.read(base + 0x1000, 8)))
+        self.assertEqual(self.ql.mem.string(name_ptr), 'update.example.com')
+
+        self.assertEqual(by_address(bytes([127, 0, 0, 1])), 0)
+        self.assertEqual(by_address(bytes([8, 8, 8, 8])), WSAHOST_NOT_FOUND)
+
+    def test_getnameinfo_gives_the_name_and_the_service_of_an_address_or_their_numbers(self):
+        base = self.area()
+
+        def info(address: bytes, port: int, flags: int = 0, host_room: int = 64) -> tuple:
+            self.ql.mem.write(base + 0x100, struct.pack('<H', 2) + struct.pack('>H', port) + address + bytes(8))
+            self.ql.mem.write(base, struct.pack('<QixxxxQIxxxxQIi', base + 0x100, 16, base + 0x200, host_room, base + 0x300, 32, flags))
+
+            status = WS2_32[WS_UNIX_GETNAMEINFO](self.ql, base)
+
+            return status, self.ql.mem.string(base + 0x200), self.ql.mem.string(base + 0x300)
+
+        self.assertEqual(info(bytes([127, 0, 0, 1]), 80), (0, 'localhost', 'http'))
+        self.assertEqual(info(bytes([127, 0, 0, 1]), 80, NI_NUMERICHOST | NI_NUMERICSERV), (0, '127.0.0.1', '80'))
+        self.assertEqual(info(bytes([8, 8, 8, 8]), 53), (0, '8.8.8.8', 'domain'))
+        self.assertEqual(info(bytes([8, 8, 8, 8]), 53, NI_NAMEREQD)[0], WSAHOST_NOT_FOUND)
+        self.assertEqual(info(bytes([127, 0, 0, 1]), 80, host_room=4)[0], WSAEFAULT)
 
     def serverlist(self, room: int, family: int = 0, with_buffer: bool = True) -> int:
         self.ql.mem.write_ptr(self.SIZE, room, 4)

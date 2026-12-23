@@ -147,6 +147,9 @@ class QlWindowsThreadManagement:
         self.threads = [self.cur_thread]
         self.icount = 0
         self.clock_skew = 0
+
+        # (deadline on the clock, function) that run when the clock gets there, whichever thread runs
+        self.timers: list = []
         self.thread_ret_addr = os.heap.alloc(8)
 
         # write nop to thread_ret_addr
@@ -175,6 +178,29 @@ class QlWindowsThreadManagement:
         forward to the first timeout instead of the emulator sleeping."""
 
         return time.monotonic_ns() + self.clock_skew
+
+    def add_timer(self, deadline: int, function) -> tuple:
+        """Run `function` when the clock reaches `deadline` (nanoseconds, of `now`): what completes a request that has a timeout. Returns what
+        `cancel_timer` takes."""
+
+        timer = (deadline, function)
+        self.timers.append(timer)
+
+        return timer
+
+    def cancel_timer(self, timer: tuple) -> None:
+        if timer in self.timers:
+            self.timers.remove(timer)
+
+    def fire_timers(self) -> None:
+        """Run the timers whose time has come"""
+
+        now = self.now()
+
+        for timer in [timer for timer in self.timers if timer[0] <= now]:
+            if timer in self.timers:
+                self.timers.remove(timer)
+                timer[1]()
 
     def __next_runnable(self, include_current: bool) -> Optional[QlWindowsThread]:
         """The thread to run after the current one, in round robin order."""
@@ -209,6 +235,8 @@ class QlWindowsThreadManagement:
 
         cur = self.cur_thread
 
+        self.fire_timers()
+
         waiting = cur.wait is not None
         runnable = self.__next_runnable(include_current=True)
 
@@ -216,8 +244,11 @@ class QlWindowsThreadManagement:
             # time goes by, if some thread is only waiting for it
             deadlines = [thread.wait.deadline for thread in self.threads if thread.wait is not None and thread.wait.deadline is not None and thread.status == THREAD_STATUS.RUNNING and not thread.suspend_count]
 
+            deadlines += [timer[0] for timer in self.timers]
+
             if deadlines:
                 self.clock_skew += max(0, min(deadlines) - self.now())
+                self.fire_timers()
                 runnable = self.__next_runnable(include_current=True)
 
         if runnable is cur:
@@ -242,6 +273,9 @@ class QlWindowsThreadManagement:
         return None
 
     def do_schedule(self) -> bool:
+        if self.timers:
+            self.fire_timers()
+
         need_schedule = self.cur_thread.is_stop() or (self.icount % QlWindowsThreadManagement.TIME_SLICE) == 0
         switched = False
 

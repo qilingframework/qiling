@@ -24,7 +24,7 @@ from typing import Callable, Mapping, Optional, Union
 from qiling import Qiling
 from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
-from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntnsi, ntregistry, ntsection, ntsync, ntthread, ntuser, scm, setupdi, wsunix
+from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntafd, ntlocale, ntmemory, ntnsi, ntregistry, ntsection, ntsync, ntthread, ntuser, scm, setupdi, wsunix
 from qiling.os.windows import cpuid, hardware
 from qiling.os.windows.machine import machine_of
 from qiling.os.windows.ntmemory import unix_libraries_of
@@ -488,6 +488,7 @@ class WineStartup:
         ntfile.register(self.backend)
         ntconsole.register(self.backend)
         ntnsi.register(self.backend)
+        ntafd.register(self.backend)
         ntsection.register(self.backend)
         ntregistry.register(self.backend)
         ntinfo.register(self.backend)

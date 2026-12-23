@@ -154,6 +154,19 @@ class MachineTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'listed twice'):
             Machine.from_dict({'adapters': [{'name': 'A'}, {'name': 'a'}]})
 
+    def test_hosts_map_names_to_addresses(self):
+        self.assertEqual(Machine().hosts, {})
+        self.assertEqual(Machine.from_dict({'hosts': {'Update.Example.com': '203.0.113.7', 'intranet': '10.0.0.5'}}).hosts, {'update.example.com': '203.0.113.7', 'intranet': '10.0.0.5'})
+
+        with self.assertRaisesRegex(ValueError, 'is not a host name'):
+            Machine.from_dict({'hosts': {'not a name': '10.0.0.5'}})
+
+        with self.assertRaisesRegex(ValueError, 'hosts.intranet: it has to be an IPv4 address'):
+            Machine.from_dict({'hosts': {'intranet': 'here'}})
+
+        with self.assertRaisesRegex(ValueError, 'has to map names to addresses'):
+            Machine.from_dict({'hosts': ['intranet']})
+
     def test_a_file_is_read_and_its_errors_name_the_file(self):
         self.assertEqual(Machine.load(EXAMPLE).services[-1].name, 'VBoxService')
 

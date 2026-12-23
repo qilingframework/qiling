@@ -20,6 +20,7 @@ names (see `examples/scripts/wine-machine.example.json`):
       "devices": [ {"class": "DiskDrive", "name": "Samsung SSD 860 EVO 500GB", "hardware_id": "SCSI\\DiskSamsung_SSD_860_EVO_5001B6Q", "serial": "S3Z2NB0K"} ],
       "adapters": [ {"name": "Ethernet", "description": "Intel(R) Ethernet Connection (7) I219-V", "mac": "02:00:5e:10:00:01", "address": "192.168.1.50", "prefix": 24,
                      "gateway": "192.168.1.1", "dns": ["192.168.1.1"], "dhcp": true, "speed_mbps": 1000} ],
+      "hosts": {"update.example.com": "203.0.113.7"},
       "services":     [ {"name": "EventLog", "display": "Windows Event Log", "type": "share", "start": "auto", "running": true} ],
       "add_services": [ {"name": "VBoxService", "display": "VirtualBox Guest Additions Service", "type": "own", "running": false} ],
       "registry":     { "HKLM\\SOFTWARE\\Vendor": { "Name": "text", "Count": 3, "Blob": {"type": "REG_BINARY", "hex": "0a0b"} } },
@@ -32,7 +33,8 @@ of the current version; the volume is what the file system says of the disk that
 the plug and play manager keeps them (`Enum`, the classes, and for disks the SCSI map). All of it is made up: the defaults are a plain desktop
 of invented names, not a recording of a machine.
 
-The adapters are those that `ipconfig` and the network functions of programs list, besides the loopback that every machine has: the default is
+`hosts` maps names to the addresses that they resolve to, for `gethostbyname`, `getaddrinfo` and the like: a name that is not there, and is not one of
+the machine's own, does not resolve. The adapters are those that `ipconfig` and the network functions of programs list, besides the loopback that every machine has: the default is
 one Ethernet adapter, and an empty list means none. None of it connects to anything.
 
 `services` replaces the default set (an empty list means none), `add_services` adds to whichever set there is. Registry values are text
@@ -57,7 +59,7 @@ START_TYPES = {'boot': 0, 'system': 1, 'auto': 2, 'demand': 3, 'disabled': 4}
 
 ROOTS = {'hklm': 'HKEY_LOCAL_MACHINE', 'hkey_local_machine': 'HKEY_LOCAL_MACHINE', 'hkcu': 'HKEY_CURRENT_USER', 'hkey_current_user': 'HKEY_CURRENT_USER'}
 
-KNOWN_KEYS = ('cpu', 'memory', 'bios', 'os', 'volume', 'devices', 'add_devices', 'adapters', 'services', 'add_services', 'registry', 'environment')
+KNOWN_KEYS = ('cpu', 'memory', 'bios', 'os', 'volume', 'devices', 'add_devices', 'adapters', 'hosts', 'services', 'add_services', 'registry', 'environment')
 ADAPTER_KEYS = ('name', 'description', 'mac', 'address', 'prefix', 'gateway', 'dns', 'dhcp', 'speed_mbps')
 SERVICE_KEYS = ('name', 'display', 'type', 'start', 'running', 'image')
 
@@ -243,6 +245,7 @@ class Machine:
     volume: Volume = field(default_factory=Volume)
     devices: list = field(default_factory=lambda: list(DEFAULT_DEVICES))
     adapters: list = field(default_factory=lambda: [Adapter()])        # besides the loopback, which every machine has
+    hosts: dict = field(default_factory=dict)                          # name (lower case) -> IPv4 address that the name resolves to, besides the machine's own names
     services: list = field(default_factory=lambda: list(DEFAULT_SERVICES))
     registry: dict = field(default_factory=dict)        # key (HKEY_...\\path) -> {value name -> RegistryValue}
     environment: dict = field(default_factory=dict)
@@ -291,6 +294,9 @@ class Machine:
 
         if 'adapters' in data:
             machine.adapters = _adapters(data['adapters'], 'adapters')
+
+        if 'hosts' in data:
+            machine.hosts = _hosts(data['hosts'])
 
         if 'services' in data:
             machine.services = _services(data['services'], 'services')
@@ -461,6 +467,21 @@ def _mac(value: Any, where: str) -> str:
         raise ValueError(f'{where}: it has to be a hardware address, as in 02:00:5e:10:00:01')
 
     return value.replace('-', ':').lower()
+
+
+def _hosts(entries: Any) -> dict:
+    if not isinstance(entries, dict):
+        raise ValueError('"hosts" has to map names to addresses')
+
+    hosts = {}
+
+    for name, address in entries.items():
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9])?', name):
+            raise ValueError(f'hosts: {name!r} is not a host name')
+
+        hosts[name.casefold()] = _address(address, f'hosts.{name}')
+
+    return hosts
 
 
 def _adapters(entries: Any, where: str) -> list:

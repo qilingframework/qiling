@@ -18,6 +18,8 @@ from qiling.const import QL_INTERCEPT, QL_VERBOSE
 from qiling.extensions.pipe import SimpleInStream, SimpleOutStream
 from qiling.os.windows.api import HANDLE, LPCSTR
 from qiling.os.windows.const import FILETIME_UNIX_EPOCH
+from qiling.os.windows.ntafd import network_of
+from qiling.os.windows.vnet import Server
 from qiling.os.windows.fncc import MS64, winsdkapi
 from qiling.os.windows.wine_startup import TEB_SIZE, WineStartup
 
@@ -240,7 +242,7 @@ class WineStartupTest(unittest.TestCase):
         self.assertIsNone(startup.blocker)
         self.assertEqual(ql.os.exit_code, 1)
 
-    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'', fresh: bool = True, machine=None) -> tuple:
+    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'', fresh: bool = True, machine=None, before=None) -> tuple:
         path = os.path.join(WINE_ROOTFS, 'bin', name)
 
         if not os.path.isfile(path):
@@ -268,6 +270,10 @@ class WineStartupTest(unittest.TestCase):
         ql.os.stdin = SimpleInStream(0)
         ql.os.stdin.write(stdin)
         ql.os.stdout = SimpleOutStream(1)
+
+        # what a test has to set up in the emulator before the program runs
+        if before is not None:
+            before(ql)
 
         ql.run(timeout=300_000_000)
 
@@ -383,6 +389,23 @@ class WineStartupTest(unittest.TestCase):
 
         # what the host has is nowhere in it
         self.assertNotIn('192.168.1.50', text)
+
+    def test_a_program_connects_to_a_made_up_server_over_wines_ws2_32(self):
+        # api_set_dll_demo.exe connects to 127.0.0.1:19090 and prints what the server says first: nothing listens until the test makes a server of it
+        class Greeter(Server):
+            def connected(self, connection):
+                return b'hello from the made-up server'
+
+        ql, output = self.run_wine_program('api_set_dll_demo.exe')
+        self.assertIn(b'error: serverIP', output)
+        self.assertEqual([(event['kind'], event['port']) for event in ql.os.network.events], [('connect', 19090)])
+
+        ql, output = self.run_wine_program('api_set_dll_demo.exe', before=lambda ql: network_of(ql).add_server('127.0.0.1', 19090, Greeter()))
+
+        self.assertIn(b'accepted: serverIP', output)
+        self.assertIn(b'recv: hello from the made-up server', output)
+        self.assertIsNone(ql.loader.wine_startup.blocker)
+        self.assertEqual(ql.os.exit_code, 0)
 
     def test_sc_creates_queries_starts_and_deletes_a_service_of_the_emulated_service_manager(self):
         # the service control manager is the emulator's: advapi32 would ask services.exe, over RPC. Runs of sc share what they

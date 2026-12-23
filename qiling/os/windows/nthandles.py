@@ -54,6 +54,15 @@ def is_current_process(ql: Qiling, handle: int) -> bool:
     return handle == 0xffffffffffffffff or handle == ql.os.pid
 
 
+def normalize_handle(value: int) -> int:
+    """A handle is 32 bits wide for the system, and a program that kept it in an int hands it back with the sign extended"""
+
+    if value >> 32 == 0xffffffff and (value & 0xffffffff) < 0xfffff000:
+        return value & 0xffffffff
+
+    return value
+
+
 def lookup_handle(ql: Qiling, value: int) -> 'Handle | None':
     """Find a kernel handle; the predefined handles are not."""
 
@@ -62,13 +71,13 @@ def lookup_handle(ql: Qiling, value: int) -> 'Handle | None':
     if value in manager.predefined:
         return None
 
-    return manager.get(value)
+    return manager.get(normalize_handle(value))
 
 
 def nt_close(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtClose(HANDLE Handle)"""
 
-    value = args[0]
+    value = normalize_handle(args[0])
 
     # closing a pseudo handle is accepted and does nothing
     if _is_pseudo(value):

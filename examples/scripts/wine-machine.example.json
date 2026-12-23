@@ -19,6 +19,7 @@
   "adapters": [
     {"name": "Ethernet", "description": "Realtek PCIe GbE Family Controller", "mac": "3c:52:82:11:22:33", "address": "192.168.10.23", "prefix": 24, "gateway": "192.168.10.1", "dns": ["192.168.10.1", "1.1.1.1"], "dhcp": true, "speed_mbps": 1000}
   ],
+  "hosts": {"update.example.com": "203.0.113.7"},
   "add_services": [
     {"name": "WinDefend", "display": "Microsoft Defender Antivirus Service", "type": "own", "start": "auto", "running": true},
     {"name": "VBoxService", "display": "VirtualBox Guest Additions Service", "type": "own", "start": "auto", "running": false}
