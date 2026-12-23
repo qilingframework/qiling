@@ -20,19 +20,21 @@ from typing import Optional
 import pefile
 
 from qiling import Qiling
-from qiling.os.windows import structs
+from qiling.os.windows import smbios, structs
 from qiling.os.windows.const import (
     FILETIME_UNIX_EPOCH,
     STATUS_BUFFER_TOO_SMALL,
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
+    STATUS_INVALID_PARAMETER,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_PENDING,
     STATUS_SUCCESS
 )
 from qiling.os.windows.handle import Handle
+from qiling.os.windows.machine import current
 from qiling.os.windows.ntfile import NtFile, set_io_status
 from qiling.os.windows.nthandles import is_current_process, lookup_handle
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
@@ -45,14 +47,10 @@ FILE_FS_ATTRIBUTE_INFORMATION = 5
 FILE_FS_FULL_SIZE_INFORMATION = 7
 FILE_FS_INFORMATION_CLASSES = range(1, 12)
 
-# the volume of the rootfs, which is one disk of a fixed size with a fixed amount of it free: what the host has says nothing about the
-# emulated machine
-VOLUME_LABEL = 'QILING'
-VOLUME_SERIAL = 0x1234abcd
+# the volume of the rootfs is the one disk of the machine, of the size and with the amount free that it says: what the host has says nothing about
+# the emulated machine
 BYTES_PER_SECTOR = 512
 SECTORS_PER_UNIT = 8
-TOTAL_UNITS = 25 * 1024 * 1024 * 1024 // (BYTES_PER_SECTOR * SECTORS_PER_UNIT)
-FREE_UNITS = TOTAL_UNITS // 2
 
 FILE_CASE_PRESERVED_NAMES = 0x2
 FILE_UNICODE_ON_DISK = 0x4
@@ -65,16 +63,21 @@ FILE_DEVICE_IS_MOUNTED = 0x20
 # SYSTEM_INFORMATION_CLASS
 SYSTEM_BASIC_INFORMATION = 0
 SYSTEM_CPU_INFORMATION = 1
+SYSTEM_PERFORMANCE_INFORMATION = 2
+SYSTEM_FIRMWARE_TABLE_INFORMATION = 76
 SYSTEM_TIME_OF_DAY_INFORMATION = 3
 SYSTEM_DYNAMIC_TIME_ZONE_INFORMATION = 102
 
 # a class that only Wine knows
 SYSTEM_WINE_VERSION_INFORMATION = 1000
 
+# SYSTEM_PERFORMANCE_INFORMATION: 0x138 bytes, of which the pages that are available, committed, the limit of committing and its peak are at 0x2c
+SYSTEM_PERFORMANCE_INFORMATION_SIZE = 0x138
+
 # SYSTEM_BASIC_INFORMATION as Wine lays it out: reserved, timer resolution (100ns), page size, physical pages, lowest and highest
 # page, allocation granularity, lowest and highest user address, the processors that can be used, how many there are
 SYSTEM_BASIC_INFORMATION_FORMAT = '<IIIIIIQQQQB7x'
-PHYSICAL_PAGES = 0x100000
+PAGE_SIZE = 0x1000
 
 # SYSTEM_CPU_INFORMATION: architecture (PROCESSOR_ARCHITECTURE_AMD64), level, revision, processors, feature bits (TSC, CMOV,
 # CX8, MMX, X86, FXSR, SSE, SSE2: the ones that Unicorn's CPU has for sure; no XSAVE, which it does not run)
@@ -85,6 +88,11 @@ CPU_FEATURES = 0x2 | 0x8 | 0x80 | 0x100 | 0x200 | 0x800 | 0x2000 | 0x10000
 # RTL_DYNAMIC_TIME_ZONE_INFORMATION: bias, standard name and date and bias, daylight name and date and bias, the name of
 # the key of the zone, whether dynamic daylight saving is disabled
 TIME_ZONE_INFORMATION_FORMAT = '<i64s16si64s16si256sB3x'
+
+# the SMBIOS provider ('RSMB') of the firmware tables, and what can be asked of it
+PROVIDER_RSMB = 0x52534d42
+FIRMWARE_TABLE_ENUMERATE = 0
+FIRMWARE_TABLE_GET = 1
 
 # TOKEN_INFORMATION_CLASS
 TOKEN_USER            = 1
@@ -125,11 +133,21 @@ PSEUDO_TOKEN_HANDLES = (0xfffffffffffffffc, 0xfffffffffffffffb, 0xffffffffffffff
 
 # PROCESSINFOCLASS
 PROCESS_BASIC_INFORMATION = 0
+PROCESS_VM_COUNTERS       = 3
 PROCESS_DEBUG_PORT        = 7
 PROCESS_EXECUTE_FLAGS     = 34
 PROCESS_IMAGE_INFORMATION = 37
 
 SECTION_IMAGE_INFORMATION_SIZE = 0x40
+
+
+def _units(ql: Qiling) -> tuple:
+    """The allocation units that the volume has, and those that are free"""
+
+    volume = current(ql)[0].volume
+    unit = BYTES_PER_SECTOR * SECTORS_PER_UNIT
+
+    return volume.size_gb * (1 << 30) // unit, volume.free_gb * (1 << 30) // unit
 
 
 def query_volume_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
@@ -150,16 +168,19 @@ def query_volume_information_file(ql: Qiling, args: NtSyscallArgs) -> int:
         data = struct.pack('<II', FILE_DEVICE_DISK, FILE_DEVICE_IS_MOUNTED)
 
     elif info_class == FILE_FS_VOLUME_INFORMATION:
-        label = VOLUME_LABEL.encode('utf-16le')
+        volume = current(ql)[0].volume
+        label = volume.label.encode('utf-16le')
 
         # creation time, serial number, length of the label, whether it supports objects, and the label
-        data = struct.pack('<QIIBx', 0, VOLUME_SERIAL, len(label), 0) + label
+        data = struct.pack('<QIIBx', 0, volume.serial, len(label), 0) + label
 
     elif info_class == FILE_FS_SIZE_INFORMATION:
-        data = struct.pack('<QQII', TOTAL_UNITS, FREE_UNITS, SECTORS_PER_UNIT, BYTES_PER_SECTOR)
+        total, free = _units(ql)
+        data = struct.pack('<QQII', total, free, SECTORS_PER_UNIT, BYTES_PER_SECTOR)
 
     elif info_class == FILE_FS_FULL_SIZE_INFORMATION:
-        data = struct.pack('<QQQII', TOTAL_UNITS, FREE_UNITS, FREE_UNITS, SECTORS_PER_UNIT, BYTES_PER_SECTOR)
+        total, free = _units(ql)
+        data = struct.pack('<QQQII', total, free, free, SECTORS_PER_UNIT, BYTES_PER_SECTOR)
 
     elif info_class == FILE_FS_ATTRIBUTE_INFORMATION:
         name = 'NTFS'.encode('utf-16le')
@@ -189,14 +210,25 @@ def query_system_information(ql: Qiling, args: NtSyscallArgs) -> int:
     if info_class == SYSTEM_WINE_VERSION_INFORMATION:
         return STATUS_INVALID_INFO_CLASS
 
-    if info_class == SYSTEM_BASIC_INFORMATION:
-        processors = ql.os.profile.getint('HARDWARE', 'number_processors')
+    machine, cpu = current(ql)
+    pages = machine.memory.total_mb * (1 << 20) // PAGE_SIZE
 
-        data = struct.pack(SYSTEM_BASIC_INFORMATION_FORMAT, 0, 156250, 0x1000, PHYSICAL_PAGES, 1, PHYSICAL_PAGES - 1, 0x10000,
-                           0x10000, 0x7ffffffeffff, (1 << processors) - 1, processors)
+    if info_class == SYSTEM_BASIC_INFORMATION:
+        data = struct.pack(SYSTEM_BASIC_INFORMATION_FORMAT, 0, 156250, PAGE_SIZE, pages, 1, pages - 1, 0x10000,
+                           0x10000, 0x7ffffffeffff, (1 << cpu.threads) - 1, cpu.threads)
 
     elif info_class == SYSTEM_CPU_INFORMATION:
-        data = struct.pack(SYSTEM_CPU_INFORMATION_FORMAT, PROCESSOR_ARCHITECTURE_AMD64, 6, 0, ql.os.profile.getint('HARDWARE', 'number_processors'), CPU_FEATURES)
+        data = struct.pack(SYSTEM_CPU_INFORMATION_FORMAT, PROCESSOR_ARCHITECTURE_AMD64, cpu.family, cpu.revision, cpu.threads, CPU_FEATURES)
+
+    elif info_class == SYSTEM_PERFORMANCE_INFORMATION:
+        # most of the counters are not kept; what programs ask this for is the memory: what is free, what is committed and what can be
+        data = bytearray(SYSTEM_PERFORMANCE_INFORMATION_SIZE)
+        struct.pack_into('<IIII', data, 0x2c, pages * 6 // 10, pages * 3 // 10, pages + pages // 2, pages * 4 // 10)
+
+        data = bytes(data)
+
+    elif info_class == SYSTEM_FIRMWARE_TABLE_INFORMATION:
+        return _query_firmware_table(ql, buffer, length, return_length, machine, cpu)
 
     elif info_class == SYSTEM_TIME_OF_DAY_INFORMATION:
         now = FILETIME_UNIX_EPOCH + time.time_ns() // 100
@@ -221,6 +253,39 @@ def query_system_information(ql: Qiling, args: NtSyscallArgs) -> int:
         return STATUS_INFO_LENGTH_MISMATCH
 
     ql.mem.write(buffer, data)
+
+    return STATUS_SUCCESS
+
+
+def _query_firmware_table(ql: Qiling, buffer: int, length: int, return_length: int, machine, cpu) -> int:
+    """SYSTEM_FIRMWARE_TABLE_INFORMATION: the provider, what to do (list the tables or get one), the table, and the room that there is for it; the SMBIOS (RSMB) is the
+    table there is"""
+
+    if length < 16:
+        return STATUS_INFO_LENGTH_MISMATCH
+
+    provider, action, table_id = struct.unpack('<III', bytes(ql.mem.read(buffer, 12)))
+
+    if provider != PROVIDER_RSMB:
+        return STATUS_NOT_IMPLEMENTED
+
+    if action == FIRMWARE_TABLE_ENUMERATE:
+        data = struct.pack('<I', 0)
+    elif action == FIRMWARE_TABLE_GET:
+        data = smbios.raw(machine, cpu)
+    else:
+        return STATUS_INVALID_PARAMETER
+
+    # the length of what there is goes in the header, whether it fits or not
+    ql.mem.write_ptr(buffer + 12, len(data), 4)
+
+    if return_length:
+        ql.mem.write_ptr(return_length, 16 + len(data), 4)
+
+    if length < 16 + len(data):
+        return STATUS_BUFFER_TOO_SMALL
+
+    ql.mem.write(buffer + 16, data)
 
     return STATUS_SUCCESS
 
@@ -374,11 +439,19 @@ def query_information_process(ql: Qiling, args: NtSyscallArgs) -> int:
         data = bytes(structs.make_process_basic_info(ql.arch.bits)(
             ExitStatus=STATUS_PENDING,
             PebBaseAddress=ql.loader.TEB.PebAddress,
-            AffinityMask=(1 << ql.os.profile.getint('HARDWARE', 'number_processors')) - 1,
+            AffinityMask=(1 << current(ql)[1].threads) - 1,
             BasePriority=8,
             UniqueProcessId=kernel.getint('pid'),
             InheritedFromUniqueProcessId=kernel.getint('parent_pid')
         ))
+
+    elif info_class == PROCESS_VM_COUNTERS:
+        # VM_COUNTERS_EX: the peak and the size of the address space, page faults, peak and size of the working set, the pools, the page file and what is private;
+        # the sizes are those of a small program, and the plain VM_COUNTERS is the same up to the private bytes
+        data = struct.pack('<QQI4xQQQQQQQQQ', 1 << 30, 1 << 29, 4096, 12 << 20, 8 << 20, 200 << 10, 190 << 10, 30 << 10, 28 << 10, 2 << 20, 2 << 20, 3 << 20)
+
+        if length == len(data) - 8:
+            data = data[:-8]
 
     elif info_class == PROCESS_IMAGE_INFORMATION:
         # a shellcode has no image

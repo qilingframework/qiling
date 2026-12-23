@@ -1,21 +1,29 @@
 {
+  "cpu": {"vendor": "GenuineIntel", "brand": "Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz", "family": 6, "model": 165, "stepping": 3, "mhz": 2904, "cores": 6, "threads": 12},
+  "memory": {"total_mb": 16384},
+  "bios": {
+    "vendor": "American Megatrends Inc.", "version": "F.40", "date": "03/04/2021",
+    "manufacturer": "HP", "product": "HP ProDesk 400 G7", "family": "103C_53307F HP ProDesk", "serial": "CZC1234ABC",
+    "board_manufacturer": "HP", "board_product": "8722"
+  },
+  "os": {"product_name": "Windows 10 Pro", "build": "19045", "display_version": "22H2", "owner": "Example User", "organization": "Example Corp", "install_date": 1617235200},
+  "volume": {"label": "Windows", "serial": "6E1F2A3B", "size_gb": 237, "free_gb": 118},
+  "devices": [
+    {"class": "Display", "name": "Intel(R) UHD Graphics 630", "hardware_id": "PCI\\VEN_8086&DEV_9BC8&SUBSYS_8A4F103C&REV_03", "manufacturer": "Intel Corporation", "service": "igfx"},
+    {"class": "DiskDrive", "name": "KINGSTON SA2000M8250G", "hardware_id": "SCSI\\DiskKINGSTON_SA2000M8250G_S5Z", "manufacturer": "(Standard disk drives)", "service": "disk", "serial": "50026B7282A1B2C3"},
+    {"class": "Net", "name": "Realtek PCIe GbE Family Controller", "hardware_id": "PCI\\VEN_10EC&DEV_8168&SUBSYS_8A4F103C&REV_15", "manufacturer": "Realtek", "service": "RTL8168"},
+    {"class": "Monitor", "name": "Generic PnP Monitor", "hardware_id": "MONITOR\\HPN3532", "manufacturer": "(Standard monitor types)", "service": "monitor"},
+    {"class": "Keyboard", "name": "HID Keyboard Device", "hardware_id": "HID\\VID_03F0&PID_0024&REV_0110", "manufacturer": "(Standard keyboards)", "service": "kbdhid"},
+    {"class": "Mouse", "name": "HID-compliant mouse", "hardware_id": "HID\\VID_03F0&PID_094A&REV_0100", "manufacturer": "Microsoft", "service": "mouhid"}
+  ],
   "add_services": [
     {"name": "WinDefend", "display": "Microsoft Defender Antivirus Service", "type": "own", "start": "auto", "running": true},
     {"name": "VBoxService", "display": "VirtualBox Guest Additions Service", "type": "own", "start": "auto", "running": false}
   ],
   "registry": {
-    "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion": {
-      "ProductName": "Windows 10 Pro",
-      "CurrentBuildNumber": "19043",
-      "RegisteredOwner": "Example User"
-    },
-    "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS": {
-      "SystemManufacturer": "Dell Inc.",
-      "SystemProductName": "OptiPlex 7090"
-    }
+    "HKLM\\SOFTWARE\\Microsoft\\Cryptography": {"MachineGuid": "0f3c1b52-7a52-4d2c-9d61-6a1b1d2e9c77"}
   },
   "environment": {
-    "USERDOMAIN": "WORKGROUP",
-    "PROCESSOR_IDENTIFIER": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel"
+    "USERDOMAIN": "WORKGROUP"
   }
 }

@@ -113,20 +113,21 @@ class WineStartupTest(unittest.TestCase):
 
         # the process heap, the parameters (ntdll copies the ones we built and frees ours), the working directory and
         # its volume, the user and the registry settings of ntdll, the image information of the process
-        self.assertEqual(names[:19], [
+        prefix = [
             'NtAllocateVirtualMemory', 'NtAllocateVirtualMemory', 'NtAllocateVirtualMemory', 'NtFreeVirtualMemory',
             'NtOpenFile', 'NtQueryVolumeInformationFile',
             'NtOpenKey', 'NtQuerySystemInformation', 'NtQueryInformationToken', 'NtCreateKey', 'NtOpenKey', 'NtClose',
-            'NtOpenKey', 'NtOpenKey', 'NtQueryValueKey', 'NtClose',
-            'NtQueryInformationProcess', 'NtSetInformationProcess', 'NtQueryVirtualMemory'
-        ])
+            'NtOpenKey', 'NtQueryValueKey', 'NtQueryValueKey', 'NtQueryValueKey', 'NtQueryValueKey', 'NtOpenKey', 'NtOpenKey',
+            'NtClose', 'NtQueryInformationProcess', 'NtSetInformationProcess', 'NtQueryVirtualMemory'
+        ]
+        self.assertEqual(names[:len(prefix)], prefix)
         self.assertNotEqual(ql.loader.PEB.ProcessParameters, original_params)
 
         # then it loads kernel32 and, as that imports it, kernelbase: it finds the file, identifies it, makes a section
         # of it, checks what it is, and maps it
         load = ['NtOpenFile', 'NtOpenFile', 'NtFsControlFile', 'NtCreateSection', 'NtQuerySection', 'NtClose', 'NtMapViewOfSection']
-        self.assertEqual(names[19:26], load)
-        self.assertEqual(names[26:33], load)
+        self.assertEqual(names[len(prefix):len(prefix) + 7], load)
+        self.assertEqual(names[len(prefix) + 7:len(prefix) + 14], load)
 
         loaded = {os.path.basename(image.path).casefold() for image in ql.loader.images}
         self.assertTrue({'kernel32.dll', 'kernelbase.dll'} <= loaded, loaded)
@@ -457,6 +458,51 @@ class WineStartupTest(unittest.TestCase):
         ql, output = self.run_wine_program('cmd.exe', stdin=b'set QLMADE\r\nexit\r\n', machine=machine)
 
         self.assertIn(b'QLMADE=up', output)
+
+    def test_the_machine_has_the_processor_the_memory_the_firmware_and_the_version_that_the_file_says(self):
+        machine = {
+            'cpu': {'vendor': 'AuthenticAMD', 'brand': 'AMD Ryzen 7 5800X 8-Core Processor', 'family': 25, 'model': 33, 'stepping': 2, 'mhz': 3800, 'cores': 8, 'threads': 16},
+            'memory': {'total_mb': 16384},
+            'bios': {'vendor': 'American Megatrends International', 'product': 'B550 AORUS ELITE', 'manufacturer': 'Gigabyte Technology Co., Ltd.'},
+            'os': {'product_name': 'Windows 10 Home', 'build': '19044', 'owner': 'Somebody'},
+            'devices': [{'class': 'DiskDrive', 'name': 'WD Blue SN550 1TB', 'hardware_id': 'SCSI\\DiskWD_Blue_SN550_1TB', 'serial': 'WD-9'}]
+        }
+
+        # the registry has the processors, one for each logical one
+        _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\15', machine=machine)
+
+        self.assertIn(b'AMD Ryzen 7 5800X 8-Core Processor', output)
+        self.assertIn(b'AMD64 Family 25 Model 33 Stepping 2', output)
+        self.assertIn(b'0xed8', output)
+
+        _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS', '/v', 'SystemProductName', machine=machine)
+        self.assertIn(b'B550 AORUS ELITE', output)
+
+        _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', '/v', 'ProductName', machine=machine)
+        self.assertIn(b'Windows 10 Home', output)
+
+        _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\HARDWARE\\DEVICEMAP\\Scsi', '/s', machine=machine)
+        self.assertIn(b'WD Blue SN550 1TB', output)
+        self.assertIn(b'WD-9', output)
+        self.assertNotIn(b'Samsung', output)
+
+        # the environment says what the processor is
+        _, output = self.run_wine_program('cmd.exe', stdin=b'set PROCESSOR\r\nset NUMBER\r\nexit\r\n', machine=machine)
+
+        self.assertIn(b'PROCESSOR_IDENTIFIER=AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD', output)
+        self.assertIn(b'PROCESSOR_LEVEL=25', output)
+        self.assertIn(b'PROCESSOR_REVISION=2102', output)
+        self.assertIn(b'NUMBER_OF_PROCESSORS=16', output)
+
+    def test_the_shared_data_has_the_features_of_the_processor_and_the_memory_of_the_machine(self):
+        ql = Qiling([os.path.join(WINE_ROOTFS, 'bin', 'x8664_hello.exe')], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
+        data = ql.os.profile.getint('OS64', 'KI_USER_SHARED_DATA')
+
+        # the version and the architecture, the features that IsProcessorFeaturePresent reads (SSE2, 10, and NX, 12; not XSAVE, 17, which is not run), and the pages of memory
+        self.assertEqual(ql.mem.read_ptr(data + 0x26c, 4), 10)
+        self.assertEqual(ql.mem.read_ptr(data + 0x26a, 2), 9)
+        self.assertEqual([ql.mem.read_ptr(data + 0x274 + feature, 1) for feature in (3, 6, 10, 12, 17)], [1, 1, 1, 1, 0])
+        self.assertEqual(ql.mem.read_ptr(data + 0x2e8, 4), 4096 * 256)
 
     def test_a_machine_file_that_is_wrong_stops_the_run_before_it_starts_with_the_reason(self):
         with self.assertRaisesRegex(Exception, 'unknown entries: servics'):

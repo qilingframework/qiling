@@ -12,7 +12,7 @@ import unittest
 sys.path.append("..")
 
 from qiling.exception import QlErrorBase
-from qiling.os.windows.machine import DEFAULT_SERVICES, Machine, RegistryValue, Service, machine_of
+from qiling.os.windows.machine import DEFAULT_DEVICES, DEFAULT_SERVICES, Bios, Cpu, Device, Machine, Memory, OsInfo, RegistryValue, Service, Volume, machine_of
 
 EXAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'examples', 'scripts', 'wine-machine.example.json')
 
@@ -24,6 +24,28 @@ class MachineTest(unittest.TestCase):
         self.assertEqual(machine.services, list(DEFAULT_SERVICES))
         self.assertEqual((machine.registry, machine.environment), ({}, {}))
         self.assertEqual(machine_of('').services, list(DEFAULT_SERVICES))
+
+    def test_the_sections_that_the_file_says_replace_those_of_the_default_machine_one_by_one(self):
+        machine = Machine.from_dict({'cpu': {'brand': 'A processor', 'cores': 2}, 'memory': {'total_mb': 2048}, 'bios': {'vendor': 'AMI'}, 'os': {'build': '19041'}, 'volume': {'label': 'C'}})
+
+        self.assertEqual((machine.cpu.brand, machine.cpu.cores, machine.cpu.family), ('A processor', 2, Cpu().family))
+        self.assertEqual((machine.memory, machine.bios.vendor, machine.bios.product), (Memory(2048), 'AMI', Bios().product))
+        self.assertEqual((machine.os.build, machine.os.product_name, machine.volume), ('19041', OsInfo().product_name, Volume(label='C')))
+        self.assertEqual(machine.devices, list(DEFAULT_DEVICES))
+
+    def test_the_volume_serial_is_a_number_or_its_hexadecimal_digits(self):
+        self.assertEqual(Machine.from_dict({'volume': {'serial': '1A2B3C4D'}}).volume.serial, 0x1a2b3c4d)
+        self.assertEqual(Machine.from_dict({'volume': {'serial': 255}}).volume.serial, 255)
+
+    def test_devices_replace_the_default_ones_and_add_devices_adds_to_what_there_is(self):
+        device = {'class': 'Keyboard', 'name': 'A keyboard', 'hardware_id': 'HID\\VID_1&PID_2'}
+
+        self.assertEqual(Machine.from_dict({'devices': []}).devices, [])
+        self.assertEqual(Machine.from_dict({'devices': [device]}).devices, [Device('keyboard', 'A keyboard', 'HID\\VID_1&PID_2')])
+        self.assertEqual(len(Machine.from_dict({'add_devices': [device]}).devices), len(DEFAULT_DEVICES) + 1)
+
+        # the class is not told apart by its case
+        self.assertEqual(Machine.from_dict({'devices': [{**device, 'class': 'KEYBOARD'}]}).devices[0].class_name, 'Keyboard')
 
     def test_services_replace_the_default_ones_and_add_services_adds_to_what_there_is(self):
         self.assertEqual(Machine.from_dict({'services': []}).services, [])
@@ -88,7 +110,23 @@ class MachineTest(unittest.TestCase):
             'a "value" is needed': {'registry': {'HKLM\\a': {'v': {'type': 'REG_SZ'}}}},
             'a list of text': {'registry': {'HKLM\\a': {'v': {'type': 'REG_MULTI_SZ', 'value': 'a'}}}},
             'fit 32 bits': {'registry': {'HKLM\\a': {'v': 2 ** 32}}},
-            'has to map names to text': {'environment': []}
+            'has to map names to text': {'environment': []},
+            '"cpu" has to be an object': {'cpu': 3},
+            'cpu: unknown entries: ghz': {'cpu': {'ghz': 3}},
+            "cpu.vendor: 'VIA' is not one of": {'cpu': {'vendor': 'VIA'}},
+            'cpu.brand: it has to be text of at most 48': {'cpu': {'brand': 'x' * 49}},
+            'cpu.stepping: it has to be a whole number from 0 to 15': {'cpu': {'stepping': 16}},
+            'cpu.cores: it has to be a whole number from 1 to 64': {'cpu': {'cores': 0}},
+            'cannot be fewer than the cores': {'cpu': {'cores': 8, 'threads': 4}},
+            'memory.total_mb': {'memory': {'total_mb': 10}},
+            'bios: unknown entries: vender': {'bios': {'vender': 'x'}},
+            'os.install_date': {'os': {'install_date': -1}},
+            '32 bits': {'volume': {'serial': 'xyz'}},
+            'more free than there is room': {'volume': {'size_gb': 10, 'free_gb': 20}},
+            'is not a class of device': {'devices': [{'class': 'Toaster', 'name': 'x', 'hardware_id': 'A\\B'}]},
+            'a "class", a "name" and a "hardware_id"': {'devices': [{'class': 'Net'}]},
+            'an enumerator and a device': {'devices': [{'class': 'Net', 'name': 'x', 'hardware_id': 'PCI'}]},
+            'devices[0]: unknown entries: vendor': {'devices': [{'class': 'Net', 'name': 'x', 'hardware_id': 'PCI\\A', 'vendor': 'x'}]}
         }
 
         for message, data in cases.items():

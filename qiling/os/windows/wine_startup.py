@@ -25,6 +25,7 @@ from qiling import Qiling
 from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
 from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntnsi, ntregistry, ntsection, ntsync, ntthread, ntuser, scm, wsunix
+from qiling.os.windows import cpuid, hardware
 from qiling.os.windows.machine import machine_of
 from qiling.os.windows.ntmemory import unix_libraries_of
 from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, REG_TYPES, STATUS_SUCCESS
@@ -187,6 +188,18 @@ PARAMS_RUNTIME_INFO = 0xe0
 PARAMS_ENVIRONMENT_SIZE = 0x3f0
 
 
+# the fields of KUSER_SHARED_DATA that are set, of Windows 10: the build, the type of product, whether that is valid and the architecture, the version, the features that the
+# processor has (one byte for each of the PF_* of IsProcessorFeaturePresent), and the pages of memory
+KUSD_NT_BUILD_NUMBER = 0x260
+KUSD_NT_MAJOR_VERSION = 0x26c
+KUSD_PROCESSOR_FEATURES = 0x274
+KUSD_NUMBER_OF_PHYSICAL_PAGES = 0x2e8
+PROCESSOR_ARCHITECTURE_AMD64 = 9
+
+(PF_COMPARE_EXCHANGE_DOUBLE, PF_MMX_INSTRUCTIONS_AVAILABLE, PF_XMMI_INSTRUCTIONS_AVAILABLE, PF_RDTSC_INSTRUCTION_AVAILABLE, PF_PAE_ENABLED, PF_XMMI64_INSTRUCTIONS_AVAILABLE,
+ PF_NX_ENABLED, PF_SSE3_INSTRUCTIONS_AVAILABLE, PF_COMPARE_EXCHANGE128, PF_FASTFAIL_AVAILABLE, PF_SSSE3_INSTRUCTIONS_AVAILABLE, PF_SSE4_1_INSTRUCTIONS_AVAILABLE,
+ PF_SSE4_2_INSTRUCTIONS_AVAILABLE) = (2, 3, 6, 8, 9, 10, 12, 13, 14, 23, 36, 37, 38)
+
 # size of the x64 TEB that Wine's ntdll uses, see winternl.h
 TEB_SIZE = 0x1838
 
@@ -225,6 +238,9 @@ class WineStartup:
 
         # the services, registry values and environment that are made up, by default or by the file of the profile
         self.machine = machine_of(ql.os.profile.get('WINE', 'machine_file', fallback=''))
+        self.cpu = self.machine.processors(ql.os.profile.getint('HARDWARE', 'number_processors'))
+
+        ql.os.machine = self.machine
 
         self.trace: list[tuple[int, Optional[str]]] = []
         self.blocker: Optional[tuple[int, Optional[str]]] = None
@@ -301,6 +317,30 @@ class WineStartup:
 
         return thread
 
+    def init_shared_data(self) -> None:
+        """Put what the machine is in the shared data that user mode reads (KUSER_SHARED_DATA, in the layout of Windows 10): the version, the processor and the features
+        that it has, and the memory"""
+
+        ql = self.ql
+        address = ql.os.profile.getint('OS64', 'KI_USER_SHARED_DATA')
+
+        ecx, edx = cpuid.native(1)[2], cpuid.native(1)[3]
+        features = bytearray(64)
+
+        for feature, present in (
+            (PF_COMPARE_EXCHANGE_DOUBLE, True), (PF_MMX_INSTRUCTIONS_AVAILABLE, edx >> 23 & 1), (PF_XMMI_INSTRUCTIONS_AVAILABLE, edx >> 25 & 1), (PF_RDTSC_INSTRUCTION_AVAILABLE, edx >> 4 & 1),
+            (PF_PAE_ENABLED, edx >> 6 & 1), (PF_XMMI64_INSTRUCTIONS_AVAILABLE, edx >> 26 & 1), (PF_NX_ENABLED, True), (PF_SSE3_INSTRUCTIONS_AVAILABLE, ecx & 1),
+            (PF_COMPARE_EXCHANGE128, ecx >> 13 & 1), (PF_FASTFAIL_AVAILABLE, True), (PF_SSSE3_INSTRUCTIONS_AVAILABLE, ecx >> 9 & 1), (PF_SSE4_1_INSTRUCTIONS_AVAILABLE, ecx >> 19 & 1),
+            (PF_SSE4_2_INSTRUCTIONS_AVAILABLE, ecx >> 20 & 1)
+        ):
+            features[feature] = int(bool(present))
+
+        mem = ql.mem
+        mem.write(address + KUSD_NT_BUILD_NUMBER, struct.pack('<IIBxH', int(self.machine.os.build), ql.os.profile.getint('SYSTEM', 'productType'), 1, PROCESSOR_ARCHITECTURE_AMD64))
+        mem.write(address + KUSD_NT_MAJOR_VERSION, struct.pack('<II', ql.os.profile.getint('SYSTEM', 'majorVersion'), ql.os.profile.getint('SYSTEM', 'minorVersion')))
+        mem.write(address + KUSD_PROCESSOR_FEATURES, bytes(features))
+        mem.write_ptr(address + KUSD_NUMBER_OF_PHYSICAL_PAGES, self.machine.memory.total_mb * (1 << 20) // 0x1000, 4)
+
     def init_registry(self) -> None:
         """Make the registry values that Wine's own boot (wineboot) puts in a prefix and that the DLLs rely on: the name of the
         computer, from the profile, unless the hives have them"""
@@ -319,6 +359,15 @@ class WineStartup:
 
             if not any(existing.casefold() == name.casefold() for existing, _, _ in self.ql.os.registry_manager.values(path)):
                 regconf.write(regconf.canonical_key(path) or path, name, REG_TYPES['REG_SZ'], value)
+
+        # what the machine is made of, where the system keeps it, unless the hives have it
+        for key, values in hardware.registry_values(self.machine, self.cpu, self.ql.os.username, self.ql.os.windir).items():
+            canonical = regconf.canonical_key(key) or key
+            existing = {name.casefold() for name, _, _ in self.ql.os.registry_manager.values(key)}
+
+            for name, value in values.items():
+                if name.casefold() not in existing:
+                    regconf.write(canonical, name, REG_TYPES[value.type], value.data)
 
         # what the machine file says is there as well, and is the last word
         for key, values in self.machine.registry.items():
@@ -368,6 +417,8 @@ class WineStartup:
         ntdll = self.loader.import_address_table['ntdll.dll']
 
         self.init_teb()
+        self.init_shared_data()
+        cpuid.install(ql, self.cpu)
         self.init_apiset()
         self.init_registry()
 
@@ -477,11 +528,9 @@ class WineStartup:
             'HOMEDRIVE': drive,
             'HOMEPATH': os.userprofile[len(drive):],
             'LOCALAPPDATA': ntpath.join(os.userprofile, 'AppData', 'Local'),
-            'NUMBER_OF_PROCESSORS': os.profile.get('HARDWARE', 'number_processors'),
             'OS': 'Windows_NT',
             'Path': f'{os.winsys};{os.windir}',
             'PATHEXT': '.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC',
-            'PROCESSOR_ARCHITECTURE': 'AMD64',
             'ProgramData': ntpath.join(drive, 'ProgramData'),
             'ProgramFiles': ntpath.join(drive, 'Program Files'),
             'SystemDrive': drive,
@@ -494,6 +543,7 @@ class WineStartup:
             'USERPROFILE': os.userprofile,
             'windir': os.windir
         }
+        env.update(hardware.environment(self.cpu))
         env.update(self.machine.environment)
         env.update({str(key): str(value) for key, value in ql.env.items()})
         environment = ''.join(f'{key}={value}\x00' for key, value in env.items()) + '\x00'

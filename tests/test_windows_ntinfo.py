@@ -20,6 +20,7 @@ from qiling.os.windows.const import (
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
+    STATUS_INVALID_PARAMETER,
     STATUS_NOT_IMPLEMENTED,
     STATUS_OBJECT_TYPE_MISMATCH,
     STATUS_PENDING,
@@ -32,6 +33,7 @@ from qiling.os.windows.ntinfo import (
     FILE_DEVICE_IS_MOUNTED,
     FILE_FS_DEVICE_INFORMATION,
     PROCESS_BASIC_INFORMATION,
+    PROCESS_VM_COUNTERS,
     PROCESS_DEBUG_PORT,
     PROCESS_EXECUTE_FLAGS,
     PROCESS_IMAGE_INFORMATION,
@@ -48,6 +50,7 @@ from qiling.os.windows.ntinfo import (
     TOKEN_USER,
     register
 )
+from qiling.os.windows.machine import Machine
 from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
 
 NTQUERYVOLUME    = 0x60
@@ -219,6 +222,91 @@ class NtInfoTest(unittest.TestCase):
 
         self.assertTrue(before - 10_000_000 <= current <= before + 100_000_000)
         self.assertEqual((current - boot, bias), (3600 * 10_000_000, 0))
+
+    def set_machine(self, **sections) -> None:
+        self.ql.os.machine = Machine.from_dict(sections)
+        self.addCleanup(lambda: delattr(self.ql.os, 'machine'))
+
+    def test_the_memory_the_processors_and_the_processor_are_those_of_the_machine(self):
+        self.set_machine(cpu={'family': 25, 'model': 33, 'stepping': 2, 'cores': 4, 'threads': 8, 'vendor': 'AuthenticAMD'}, memory={'total_mb': 16384})
+
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 0, self.OUT, 0x40, self.RESULT), STATUS_SUCCESS)
+        values = struct.unpack('<IIIIIIQQQQB7x', bytes(self.ql.mem.read(self.OUT, 0x40)))
+
+        self.assertEqual((values[2], values[3], values[5]), (0x1000, 16384 * 256, 16384 * 256 - 1))
+        self.assertEqual(values[6:], (0x10000, 0x10000, 0x7ffffffeffff, 0xff, 8))
+
+        # architecture, level (the family), revision (model and stepping), and the number of processors
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 1, self.OUT, 12, self.RESULT), STATUS_SUCCESS)
+        architecture, level, revision, processors, _ = struct.unpack('<HHHHI', bytes(self.ql.mem.read(self.OUT, 12)))
+
+        self.assertEqual((architecture, level, revision, processors), (9, 25, 0x2102, 8))
+
+    def test_the_performance_information_has_the_memory_that_there_is_and_what_is_available(self):
+        self.set_machine(memory={'total_mb': 8192})
+
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 2, self.OUT, 0x138, self.RESULT), STATUS_SUCCESS)
+        available, committed, limit, peak = struct.unpack('<IIII', bytes(self.ql.mem.read(self.OUT + 0x2c, 16)))
+        pages = 8192 * 256
+
+        self.assertTrue(0 < committed < available + committed <= pages < limit)
+        self.assertEqual(self.result_length(), 0x138)
+
+    def test_the_smbios_table_is_given_whole_or_the_room_it_needs_is_told(self):
+        self.set_machine(bios={'vendor': 'Made Up BIOS Inc.'})
+
+        # SYSTEM_FIRMWARE_TABLE_INFORMATION: the provider (RSMB), what to do (get), the table, and the room
+        def firmware(action: int, room: int) -> int:
+            self.ql.mem.write(self.OUT, struct.pack('<IIII', 0x52534d42, action, 0, room - 16))
+
+            return self.syscall(NTQUERYSYSTEM, 76, self.OUT, room, self.RESULT)
+
+        self.assertEqual(firmware(1, 16), STATUS_BUFFER_TOO_SMALL)
+        needed = self.result_length()
+
+        self.assertEqual(firmware(1, needed), STATUS_SUCCESS)
+
+        table = bytes(self.ql.mem.read(self.OUT + 16, needed - 16))
+        self.assertEqual(table[1:3], bytes([3, 2]))
+        self.assertIn(b'Made Up BIOS Inc.', table)
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT + 12, 4), needed - 16)
+
+        # the tables that there are: the one
+        self.assertEqual(firmware(0, 32), STATUS_SUCCESS)
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT + 16, 4), 0)
+
+        # a provider that is not there, and a request that is not one
+        self.ql.mem.write(self.OUT, struct.pack('<IIII', 0x41435049, 1, 0, 16))
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 76, self.OUT, 32, self.RESULT), STATUS_NOT_IMPLEMENTED)
+
+        self.assertEqual(firmware(9, 32), STATUS_INVALID_PARAMETER)
+        self.assertEqual(self.syscall(NTQUERYSYSTEM, 76, self.OUT, 8, self.RESULT), STATUS_INFO_LENGTH_MISMATCH)
+
+    def test_the_virtual_memory_counters_of_the_process_are_of_the_two_sizes_that_there_are(self):
+        self.assertEqual(self.query_process(PROCESS_VM_COUNTERS, length=96), STATUS_SUCCESS)
+        self.assertEqual(self.result_length(), 96)
+
+        # the working set is not more than the address space
+        peak, size = struct.unpack('<QQ', bytes(self.ql.mem.read(self.OUT, 16)))
+        working_set = self.ql.mem.read_ptr(self.OUT + 32, 8)
+        self.assertTrue(0 < working_set < size <= peak)
+
+        self.assertEqual(self.query_process(PROCESS_VM_COUNTERS, length=88), STATUS_SUCCESS)
+        self.assertEqual(self.result_length(), 88)
+
+        self.assertEqual(self.query_process(PROCESS_VM_COUNTERS, length=40), STATUS_INFO_LENGTH_MISMATCH)
+
+    def test_the_volume_is_the_size_and_has_the_label_that_the_machine_says(self):
+        self.set_machine(volume={'label': 'Windows', 'serial': '1A2B3C4D', 'size_gb': 100, 'free_gb': 40})
+        handle = self.file_handle()
+
+        self.assertEqual(self.query_volume(handle, 1, 0x40), STATUS_SUCCESS)
+        _, serial, label_length, _ = struct.unpack('<QIIBx', bytes(self.ql.mem.read(self.OUT, 18)))
+        self.assertEqual((serial, bytes(self.ql.mem.read(self.OUT + 18, label_length)).decode('utf-16le')), (0x1a2b3c4d, 'Windows'))
+
+        self.assertEqual(self.query_volume(handle, 3, 0x18), STATUS_SUCCESS)
+        total, free, sectors, size = struct.unpack('<QQII', bytes(self.ql.mem.read(self.OUT, 24)))
+        self.assertEqual((total * sectors * size, free * sectors * size), (100 << 30, 40 << 30))
 
     def test_the_time_zone_is_utc(self):
         self.assertEqual(self.syscall(NTQUERYSYSTEM, 102, self.OUT, 432, self.RESULT), STATUS_SUCCESS)

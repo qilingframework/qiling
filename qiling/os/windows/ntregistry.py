@@ -47,6 +47,7 @@ KEY_VALUE_PARTIAL_INFORMATION = 2
 
 # KEY_INFORMATION_CLASS, only the basic one is supported
 KEY_BASIC_INFORMATION = 0
+KEY_NODE_INFORMATION = 1
 KEY_FULL_INFORMATION = 2
 KEY_NAME_INFORMATION = 3
 KEY_CACHED_INFORMATION = 4
@@ -333,7 +334,9 @@ def nt_enumerate_key(ql: Qiling, args: NtSyscallArgs) -> int:
     if key is None:
         return status
 
-    if args[2] & 0xffffffff != KEY_BASIC_INFORMATION:
+    info_class = args[2] & 0xffffffff
+
+    if info_class not in (KEY_BASIC_INFORMATION, KEY_NODE_INFORMATION):
         return STATUS_INVALID_INFO_CLASS
 
     names = ql.os.registry_manager.subkey_names(key.path)
@@ -343,6 +346,10 @@ def nt_enumerate_key(ql: Qiling, args: NtSyscallArgs) -> int:
         return STATUS_NO_MORE_ENTRIES
 
     encoded = names[index].encode('utf-16le')
+
+    if info_class == KEY_NODE_INFORMATION:
+        # KEY_NODE_INFORMATION: last write time, title index, where the class is (after the name) and how long it is (not at all), name length, name
+        return _write_result(ql, args[3], args[4] & 0xffffffff, args[5], struct.pack('<QIIII', 0, 0, 20 + len(encoded), 0, len(encoded)) + encoded, 20)
 
     # KEY_BASIC_INFORMATION: last write time, title index, name length, name
     return _write_result(ql, args[3], args[4] & 0xffffffff, args[5], struct.pack('<QII', 0, 0, len(encoded)) + encoded, 16)
@@ -371,6 +378,11 @@ def nt_query_key(ql: Qiling, args: NtSyscallArgs) -> int:
         encoded = key.path.rsplit('\\', 1)[-1].encode('utf-16le')
 
         return _write_result(ql, buffer, length, result_length, struct.pack('<QII', 0, 0, len(encoded)) + encoded, 16)
+
+    if info_class == KEY_NODE_INFORMATION:
+        encoded = key.path.rsplit('\\', 1)[-1].encode('utf-16le')
+
+        return _write_result(ql, buffer, length, result_length, struct.pack('<QIIII', 0, 0, 20 + len(encoded), 0, len(encoded)) + encoded, 20)
 
     if info_class not in (KEY_FULL_INFORMATION, KEY_CACHED_INFORMATION):
         return STATUS_INVALID_INFO_CLASS

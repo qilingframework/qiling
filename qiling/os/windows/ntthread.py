@@ -30,6 +30,7 @@ from qiling.os.windows.const import (
     STATUS_THREAD_IS_TERMINATING
 )
 from qiling.os.windows.handle import Handle
+from qiling.os.windows.machine import current
 from qiling.os.windows.nthandles import is_current_process, lookup_handle
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 from qiling.os.windows.thread import QlWindowsThread
@@ -313,7 +314,7 @@ def nt_query_information_thread(ql: Qiling, args: NtSyscallArgs) -> int:
 
     if info_class == THREAD_BASIC_INFORMATION:
         # exit status, the TEB, the client id (process, thread), affinity, priority and base priority
-        affinity = (1 << ql.os.profile.getint('HARDWARE', 'number_processors')) - 1
+        affinity = (1 << current(ql)[1].threads) - 1
 
         data = struct.pack('<I4xQQQQii', thread.exit_status, teb_of(ql, thread), ql.os.profile.getint('KERNEL', 'pid'), thread.id, affinity, 8, 8)
 
