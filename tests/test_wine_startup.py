@@ -349,6 +349,11 @@ class WineStartupTest(unittest.TestCase):
         self.assertIn(b'TYPE               : 1', output)
         self.assertIn(b'STATE              : 1  STOPPED', output)
 
+        # what sc sets with ChangeServiceConfig2W is kept with the service
+        ql, _ = self.run_wine_program('sc.exe', 'description', 'QlWineSvc', 'A_driver_for_a_test', fresh=False)
+        self.assertEqual(ql.os.exit_code, 0)
+        self.assertIn(('Description', 'A_driver_for_a_test'), [(name, value) for name, _, value in ql.os.registry_manager.values('HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\QlWineSvc')])
+
         # starting marks it running: the driver is not run
         _, output = self.run_wine_program('sc.exe', 'start', 'QlWineSvc', fresh=False)
         self.assertIn(b'STATE              : 4  RUNNING', output)
