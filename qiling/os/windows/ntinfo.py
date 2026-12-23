@@ -88,10 +88,37 @@ TIME_ZONE_INFORMATION_FORMAT = '<i64s16si64s16si256sB3x'
 
 # TOKEN_INFORMATION_CLASS
 TOKEN_USER            = 1
+TOKEN_GROUPS          = 2
+TOKEN_PRIVILEGES      = 3
+TOKEN_OWNER           = 4
+TOKEN_PRIMARY_GROUP   = 5
+TOKEN_TYPE            = 8
+TOKEN_SESSION_ID      = 12
+TOKEN_INTEGRITY_LEVEL = 25
 TOKEN_ELEVATION_TYPE  = 18
 TOKEN_ELEVATION       = 20
 
 TOKEN_ELEVATION_TYPE_FULL = 2
+
+TOKEN_PRIMARY = 1
+
+# the groups of the user, with their attributes (SE_GROUP_MANDATORY | ENABLED_BY_DEFAULT | ENABLED, and OWNER for the administrators), and
+# the privileges that an administrator has under UAC: only the change notification is enabled
+SE_GROUP_DEFAULT = 0x7
+SE_GROUP_OWNER_DEFAULT = 0xf
+SE_GROUP_LOGON_ID = 0xc0000000
+TOKEN_GROUP_SIDS = (
+    ('S-1-1-0', SE_GROUP_DEFAULT),          # Everyone
+    ('S-1-5-32-544', SE_GROUP_OWNER_DEFAULT),   # Administrators
+    ('S-1-5-32-545', SE_GROUP_DEFAULT),     # Users
+    ('S-1-5-4', SE_GROUP_DEFAULT),          # INTERACTIVE
+    ('S-1-5-11', SE_GROUP_DEFAULT),         # Authenticated Users
+    ('S-1-5-5-0-1000001', SE_GROUP_LOGON_ID | SE_GROUP_DEFAULT),     # the logon session
+)
+TOKEN_PRIVILEGE_LUIDS = ((23, 0x3), (19, 0), (25, 0), (33, 0), (34, 0), (20, 0))     # change notify, shutdown, undock, working set, time zone, debug
+HIGH_INTEGRITY_SID = 'S-1-16-12288'
+SE_GROUP_INTEGRITY = 0x60
+DOMAIN_USERS_RID = 513
 
 # the pseudo handles of the token of the process, of the thread and of the thread falling back to the process
 PSEUDO_TOKEN_HANDLES = (0xfffffffffffffffc, 0xfffffffffffffffb, 0xfffffffffffffffa)
@@ -244,9 +271,42 @@ def query_information_token(ql: Qiling, args: NtSyscallArgs) -> int:
 
     info_class, buffer, length, return_length = args[1] & 0xffffffff, args[2], args[3] & 0xffffffff, args[4]
 
+    user = ql.os.profile.get('USER', 'sid')
+
     if info_class == TOKEN_USER:
         # TOKEN_USER: a pointer to the SID, its attributes, and the SID right after
-        data = struct.pack('<QI4x', buffer + 16, 0) + _sid(ql.os.profile.get('USER', 'sid'))
+        data = struct.pack('<QI4x', buffer + 16, 0) + _sid(user)
+
+    elif info_class == TOKEN_GROUPS:
+        # the count, and for each group a pointer to its SID and its attributes, with the SIDs after them
+        groups = [(_sid(sid), attributes) for sid, attributes in TOKEN_GROUP_SIDS]
+        at = buffer + 8 + 16 * len(groups)
+        header, sids = struct.pack('<I4x', len(groups)), b''
+
+        for sid, attributes in groups:
+            header += struct.pack('<QI4x', at + len(sids), attributes)
+            sids += sid
+
+        data = header + sids
+
+    elif info_class == TOKEN_PRIVILEGES:
+        data = struct.pack('<I', len(TOKEN_PRIVILEGE_LUIDS)) + b''.join(struct.pack('<QI', luid, attributes) for luid, attributes in TOKEN_PRIVILEGE_LUIDS)
+
+    elif info_class == TOKEN_OWNER:
+        data = struct.pack('<Q', buffer + 8) + _sid(user)
+
+    elif info_class == TOKEN_PRIMARY_GROUP:
+        # the group of the users of the domain of the user
+        data = struct.pack('<Q', buffer + 8) + _sid(f'{user.rsplit("-", 1)[0]}-{DOMAIN_USERS_RID}')
+
+    elif info_class == TOKEN_TYPE:
+        data = struct.pack('<I', TOKEN_PRIMARY)
+
+    elif info_class == TOKEN_SESSION_ID:
+        data = struct.pack('<I', 1)
+
+    elif info_class == TOKEN_INTEGRITY_LEVEL:
+        data = struct.pack('<QI4x', buffer + 16, SE_GROUP_INTEGRITY) + _sid(HIGH_INTEGRITY_SID)
 
     elif info_class == TOKEN_ELEVATION_TYPE:
         data = struct.pack('<I', TOKEN_ELEVATION_TYPE_FULL)

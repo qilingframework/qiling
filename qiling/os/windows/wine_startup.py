@@ -456,6 +456,8 @@ class WineStartup:
             'TEMP': ntpath.join(os.windir, 'Temp'),
             'TMP': ntpath.join(os.windir, 'Temp'),
             'USERNAME': os.username,
+            # what Wine's unix half adds to the environment, and kernelbase reads (GetUserNameW)
+            'WINEUSERNAME': os.username,
             'USERPROFILE': os.userprofile,
             'windir': os.windir
         }

@@ -295,6 +295,19 @@ class WineStartupTest(unittest.TestCase):
         self.assertEqual(open(copy, 'rb').read(), b'copy me')
         self.assertEqual(int(os.stat(copy).st_mtime), 978307200)
 
+    def test_whoami_gives_the_computer_and_user_names_and_the_sid_of_the_token(self):
+        # WINEUSERNAME is what Wine's unix half puts in the environment for kernelbase to find the user name
+        ql, output = self.run_wine_program('whoami.exe')
+        profile = ql.os.profile
+
+        self.assertEqual(output.strip().decode(), f'{profile.get("SYSTEM", "computername").upper()}\\{profile.get("USER", "username")}')
+
+        _, output = self.run_wine_program('whoami.exe', '/user')
+        self.assertIn(profile.get('USER', 'sid').encode(), output)
+
+        _, output = self.run_wine_program('whoami.exe', '/logonid')
+        self.assertTrue(output.startswith(b'S-1-5-5-0-'), output)
+
     def test_reg_reads_the_registry_the_overlay_made_for_the_prefix(self):
         _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters', '/v', 'Hostname')
 

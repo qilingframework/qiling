@@ -38,6 +38,13 @@ from qiling.os.windows.ntinfo import (
     SYSTEM_WINE_VERSION_INFORMATION,
     TOKEN_ELEVATION,
     TOKEN_ELEVATION_TYPE,
+    TOKEN_GROUPS,
+    TOKEN_INTEGRITY_LEVEL,
+    TOKEN_OWNER,
+    TOKEN_PRIMARY_GROUP,
+    TOKEN_PRIVILEGES,
+    TOKEN_SESSION_ID,
+    TOKEN_TYPE,
     TOKEN_USER,
     register
 )
@@ -255,6 +262,56 @@ class NtInfoTest(unittest.TestCase):
                 self.assertEqual(sid_pointer, self.OUT + 16)
                 self.assertEqual(bytes(self.ql.mem.read(sid_pointer, len(expected))), expected)
                 self.assertEqual(self.result_length(), 16 + len(expected))
+
+    def sid_at(self, address: int) -> str:
+        revision, count = struct.unpack('<BB', bytes(self.ql.mem.read(address, 2)))
+        authority = int.from_bytes(bytes(self.ql.mem.read(address + 2, 6)), 'big')
+        subauthorities = struct.unpack(f'<{count}I', bytes(self.ql.mem.read(address + 8, 4 * count)))
+
+        return '-'.join(['S', str(revision), str(authority), *map(str, subauthorities)])
+
+    def test_the_groups_of_the_token_are_pointers_to_sids_that_follow_them(self):
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_GROUPS, 0x200), STATUS_SUCCESS)
+
+        count = self.ql.mem.read_ptr(self.OUT, 4)
+        groups = [(self.sid_at(self.ql.mem.read_ptr(self.OUT + 8 + 16 * i, 8)), self.ql.mem.read_ptr(self.OUT + 16 + 16 * i, 4)) for i in range(count)]
+
+        sids = dict(groups)
+
+        self.assertEqual(sids['S-1-1-0'], 0x7)
+        self.assertTrue(sids['S-1-5-32-544'] & 0x8)         # the administrators own what the user makes
+        self.assertEqual([attributes for sid, attributes in groups if attributes & 0xc0000000 == 0xc0000000], [sids['S-1-5-5-0-1000001']])
+
+        # the room the information needs is told when there is not enough
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_GROUPS, 8), STATUS_BUFFER_TOO_SMALL)
+        self.assertGreater(self.result_length(), 8 + 16 * count)
+
+    def test_the_privileges_of_an_administrator_with_only_the_change_notification_enabled(self):
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_PRIVILEGES, 0x100), STATUS_SUCCESS)
+
+        count = self.ql.mem.read_ptr(self.OUT, 4)
+        privileges = [struct.unpack('<QI', bytes(self.ql.mem.read(self.OUT + 4 + 12 * i, 12))) for i in range(count)]
+
+        self.assertEqual([luid for luid, attributes in privileges if attributes & 2], [23])    # SeChangeNotifyPrivilege
+
+    def test_the_owner_the_primary_group_the_type_and_the_session(self):
+        user = self.ql.os.profile.get('USER', 'sid')
+
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_OWNER), STATUS_SUCCESS)
+        self.assertEqual(self.sid_at(self.ql.mem.read_ptr(self.OUT, 8)), user)
+
+        # the group of the users of the domain of the user: the same up to its last part
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_PRIMARY_GROUP), STATUS_SUCCESS)
+        self.assertEqual(self.sid_at(self.ql.mem.read_ptr(self.OUT, 8)), user.rsplit('-', 1)[0] + '-513')
+
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_TYPE, 4), STATUS_SUCCESS)
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT, 4), 1)
+
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_SESSION_ID, 4), STATUS_SUCCESS)
+        self.assertEqual(self.ql.mem.read_ptr(self.OUT, 4), 1)
+
+        self.assertEqual(self.query_token(PSEUDO_TOKENS[0], TOKEN_INTEGRITY_LEVEL), STATUS_SUCCESS)
+        self.assertEqual((self.sid_at(self.ql.mem.read_ptr(self.OUT, 8)), self.ql.mem.read_ptr(self.OUT + 8, 4)), ('S-1-16-12288', 0x60))
 
     def test_a_token_that_was_opened_answers_like_the_pseudo_handles(self):
         handles = []
