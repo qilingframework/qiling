@@ -14,6 +14,8 @@ GRND_INSECURE = 0x4
 
 
 def ql_syscall_getrandom(ql: Qiling, buf: int, buflen: int, flags: int):
+    # Linux takes flags as an unsigned int even on 64-bit guests.
+    flags &= 0xffffffff
     if flags & ~(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) or (
         flags & (GRND_RANDOM | GRND_INSECURE)
     ) == (GRND_RANDOM | GRND_INSECURE):

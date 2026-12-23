@@ -13,6 +13,14 @@ class GetRandomZeroLengthTest(unittest.TestCase):
         ql.mem.is_mapped.assert_not_called()
         ql.mem.write.assert_not_called()
 
+    def test_flags_use_only_the_low_32_bits(self):
+        ql = MagicMock()
+
+        self.assertEqual(ql_syscall_getrandom(ql, 0, 0, 1 << 32), 0)
+        self.assertEqual(ql_syscall_getrandom(ql, 0, 0, (1 << 32) | 8), -EINVAL)
+        ql.mem.is_mapped.assert_not_called()
+        ql.mem.write.assert_not_called()
+
     def test_positive_length_request_still_writes_random_bytes(self):
         ql = MagicMock()
         ql.mem.is_mapped.return_value = True
