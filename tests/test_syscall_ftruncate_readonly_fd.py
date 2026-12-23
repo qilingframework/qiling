@@ -57,9 +57,12 @@ class TestFtruncateReadonlyFd(unittest.TestCase):
             path.write_bytes(DATA)
             file_obj = ql_file.open(str(path), os.O_RDWR, 0)
             try:
-                result = ql_syscall_ftruncate(make_ql(file_obj), 3, -1)
-                self.assertEqual(result, -errno.EINVAL)
-                self.assertEqual(path.read_bytes(), DATA)
+                # A raw RV64 register holds the unsigned bit pattern for -1.
+                for length in (-1, (1 << 64) - 1):
+                    with self.subTest(length=length):
+                        result = ql_syscall_ftruncate(make_ql(file_obj), 3, length)
+                        self.assertEqual(result, -errno.EINVAL)
+                        self.assertEqual(path.read_bytes(), DATA)
             finally:
                 file_obj.close()
 

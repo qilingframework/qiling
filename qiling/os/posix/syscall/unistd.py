@@ -809,7 +809,7 @@ def ql_syscall_ftruncate(ql: Qiling, fd: int, length: int):
             os.ftruncate(f.fileno(), length)
         except OSError as ex:
             regreturn = -(ex.errno or EINVAL)
-        except (AttributeError, TypeError, ValueError):
+        except (AttributeError, OverflowError, TypeError, ValueError):
             regreturn = -EINVAL
         else:
             regreturn = 0
