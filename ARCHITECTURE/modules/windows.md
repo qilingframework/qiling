@@ -237,9 +237,9 @@ corpus gives a longer list.
 
 ## Known Gaps
 
-KUSER_SHARED_DATA is only partly right: Wine mode writes the version, the features and the memory at their Windows 10 offsets, but the time fields
-(`InterruptTime`, `SystemTime`, the tick count) are never updated, so what reads them (`GetTickCount`, `GetSystemTimeAsFileTime` in Wine's kernelbase)
-sees time stand still, and the `KUSER_SHARED_DATA` struct of `structs.py`, which the loader fills in, is laid out wrongly on Linux (`c_wchar` is 4 bytes
+KUSER_SHARED_DATA is only partly right: Wine mode writes the version, the features, the memory and the clocks (`InterruptTime`, `SystemTime`, the tick count, in
+the layout of Windows 10) at their offsets, but the clocks are brought up to date only when a syscall happens, so a loop that reads `GetTickCount` and makes no
+syscall sees time stand still. The `KUSER_SHARED_DATA` struct of `structs.py`, which the loader fills in, is laid out wrongly on Linux (`c_wchar` is 4 bytes
 there), so its other fields are at other offsets than a guest reads. The machine's CPU features are those of Unicorn (no AVX, no XSAVE): the file does not
 choose them, since a feature that the emulator cannot run would crash the program that trusts it.
 Sockets do not work in Wine mode: Wine's `ws2_32` starts (it gets a unix library handle) but only `gethostname` and `gethostbyname` are answered; sockets

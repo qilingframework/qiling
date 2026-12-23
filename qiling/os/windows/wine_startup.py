@@ -190,6 +190,10 @@ PARAMS_ENVIRONMENT_SIZE = 0x3f0
 
 # the fields of KUSER_SHARED_DATA that are set, of Windows 10: the build, the type of product, whether that is valid and the architecture, the version, the features that the
 # processor has (one byte for each of the PF_* of IsProcessorFeaturePresent), and the pages of memory
+KUSD_TICK_COUNT_MULTIPLIER = 0x4
+KUSD_INTERRUPT_TIME = 0x8
+KUSD_SYSTEM_TIME = 0x14
+KUSD_TICK_COUNT = 0x320
 KUSD_NT_BUILD_NUMBER = 0x260
 KUSD_NT_MAJOR_VERSION = 0x26c
 KUSD_PROCESSOR_FEATURES = 0x274
@@ -243,6 +247,7 @@ class WineStartup:
         ql.os.machine = self.machine
 
         self.trace: list[tuple[int, Optional[str]]] = []
+        self.start_ns = time.monotonic_ns()
         self.blocker: Optional[tuple[int, Optional[str]]] = None
 
     def init_teb(self) -> None:
@@ -340,6 +345,29 @@ class WineStartup:
         mem.write(address + KUSD_NT_MAJOR_VERSION, struct.pack('<II', ql.os.profile.getint('SYSTEM', 'majorVersion'), ql.os.profile.getint('SYSTEM', 'minorVersion')))
         mem.write(address + KUSD_PROCESSOR_FEATURES, bytes(features))
         mem.write_ptr(address + KUSD_NUMBER_OF_PHYSICAL_PAGES, self.machine.memory.total_mb * (1 << 20) // 0x1000, 4)
+        mem.write_ptr(address + KUSD_TICK_COUNT_MULTIPLIER, 1 << 24, 4)    # the tick count is in milliseconds
+
+        self.update_shared_time()
+
+    def update_shared_time(self) -> None:
+        """Bring the clocks of the shared data up to date (what GetTickCount and GetSystemTimeAsFileTime read without a syscall): they follow the
+        clock of the threads, which moves forward when every thread is waiting. Called at every syscall, which is the only time the guest lets us."""
+
+        ql = self.ql
+        address = ql.os.profile.getint('OS64', 'KI_USER_SHARED_DATA')
+        now = ql.os.thread_manager.now()
+
+        # the machine has been up for a minute when the process starts
+        uptime = (now - self.start_ns) // 100 + 600_000_000
+        system = FILETIME_UNIX_EPOCH + (time.time_ns() + ql.os.thread_manager.clock_skew) // 100
+
+        def ksystem_time(value: int) -> bytes:
+            # low, then the high part twice: the guest reads high1, low, high2 until the two highs agree
+            return struct.pack('<III', value & 0xffffffff, value >> 32, value >> 32)
+
+        ql.mem.write(address + KUSD_INTERRUPT_TIME, ksystem_time(uptime))
+        ql.mem.write(address + KUSD_SYSTEM_TIME, ksystem_time(system))
+        ql.mem.write(address + KUSD_TICK_COUNT, ksystem_time(uptime // 10_000))
 
     def init_registry(self) -> None:
         """Make the registry values that Wine's own boot (wineboot) puts in a prefix and that the DLLs rely on: the name of the
@@ -497,6 +525,7 @@ class WineStartup:
         class Tracing:
             def dispatch(self, ql: Qiling, number: int, name: Optional[str], args: NtSyscallArgs) -> Optional[int]:
                 startup.trace.append((number, name))
+                startup.update_shared_time()
                 ql.log.debug(f'wine syscall {name or "<unknown>"} ({number:#x}) {args[0]:#x} {args[1]:#x} {args[2]:#x} {args[3]:#x}')
 
                 status = backend.dispatch(ql, number, name, args)

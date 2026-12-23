@@ -8,6 +8,7 @@ import os
 import struct
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.append("..")
@@ -16,6 +17,7 @@ from qiling import Qiling
 from qiling.const import QL_INTERCEPT, QL_VERBOSE
 from qiling.extensions.pipe import SimpleInStream, SimpleOutStream
 from qiling.os.windows.api import HANDLE, LPCSTR
+from qiling.os.windows.const import FILETIME_UNIX_EPOCH
 from qiling.os.windows.fncc import MS64, winsdkapi
 from qiling.os.windows.wine_startup import TEB_SIZE, WineStartup
 
@@ -509,6 +511,32 @@ class WineStartupTest(unittest.TestCase):
         self.assertEqual(ql.mem.read_ptr(data + 0x26a, 2), 9)
         self.assertEqual([ql.mem.read_ptr(data + 0x274 + feature, 1) for feature in (3, 6, 10, 12, 17)], [1, 1, 1, 1, 0])
         self.assertEqual(ql.mem.read_ptr(data + 0x2e8, 4), 4096 * 256)
+
+    def test_the_clocks_of_the_shared_data_follow_the_time_of_the_machine(self):
+        ql = Qiling([os.path.join(WINE_ROOTFS, 'bin', 'x8664_hello.exe')], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
+        data = ql.os.profile.getint('OS64', 'KI_USER_SHARED_DATA')
+        startup = ql.loader.wine_startup
+
+        def read(offset: int) -> int:
+            low, high1, high2 = struct.unpack('<III', bytes(ql.mem.read(data + offset, 12)))
+            self.assertEqual(high1, high2)
+
+            return high1 << 32 | low
+
+        ticks, system = read(0x320), read(0x14)
+
+        # the machine has been up for a minute, and it is the time of now, in the 100ns units since 1601
+        self.assertGreaterEqual(ticks, 60_000)
+        self.assertAlmostEqual(system / 1e7, FILETIME_UNIX_EPOCH / 1e7 + time.time(), delta=5)
+        self.assertEqual(ql.mem.read_ptr(data + 0x4, 4), 1 << 24)
+
+        # when every thread waits, the clock moves ahead, and the shared data with it
+        ql.os.thread_manager.clock_skew += 5_000_000_000
+        startup.update_shared_time()
+
+        self.assertGreaterEqual(read(0x320) - ticks, 5_000)
+        self.assertGreaterEqual(read(0x14) - system, 49_000_000)
+        self.assertGreaterEqual(read(0x8), 600_000_000 + 49_000_000)
 
     def test_a_machine_file_that_is_wrong_stops_the_run_before_it_starts_with_the_reason(self):
         with self.assertRaisesRegex(Exception, 'unknown entries: servics'):
