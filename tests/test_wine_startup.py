@@ -212,6 +212,12 @@ class WineStartupTest(unittest.TestCase):
         self.assertTrue(any('NtContinue' in line and 'no status' in line for line in lines))
 
     def test_the_clipboard_program_runs_through_wines_user32(self):
+        # what the program changed in the registry in another run is not there for this one
+        diff = os.path.join(WINE_ROOTFS, 'registry', 'x8664_clipboard_test.exe_diff.json')
+
+        if os.path.exists(diff):
+            os.remove(diff)
+
         # Wine's user32 and win32u are in the overlay, with the debug runtimes that the program imports as forwarders to the release ones
         ql = Qiling([os.path.join(WINE_ROOTFS, 'bin', 'x8664_clipboard_test.exe')], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=WINE_PROFILE)
         startup = ql.loader.wine_startup
