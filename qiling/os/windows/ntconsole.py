@@ -17,7 +17,7 @@ import struct
 from qiling import Qiling
 from qiling.os.windows.const import STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_HANDLE, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS
 from qiling.os.windows.nthandles import lookup_handle
-from qiling.os.windows.ntfile import NtStandardStream, set_io_status
+from qiling.os.windows.ntfile import NtDevice, NtStandardStream, set_io_status
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 
 # CTL_CODE(FILE_DEVICE_CONSOLE, function, METHOD_BUFFERED, access): the function is in bits 2 to 13
@@ -42,6 +42,10 @@ OUTPUT_INFO = struct.pack('<18h16I', 25, 1, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0
                           SCREEN_WIDTH, SCREEN_HEIGHT, 8, 12, 400, 0x36, *range(16))
 
 
+# what answers the ioctls of the devices that are not the console, by device name: a function of the emulator and the arguments
+DEVICE_IOCTLS: dict = {}
+
+
 def _function(code: int) -> int:
     return (code >> 2) & 0xfff if code >> 16 == FILE_DEVICE_CONSOLE else -1
 
@@ -58,6 +62,10 @@ def nt_device_io_control_file(ql: Qiling, args: NtSyscallArgs) -> int:
         return set_io_status(ql, iosb, STATUS_INVALID_HANDLE)
 
     stream = handle.obj
+
+    # the other devices have their own functions
+    if isinstance(stream, NtDevice) and stream.name in DEVICE_IOCTLS:
+        return DEVICE_IOCTLS[stream.name](ql, args)
 
     # only the console is a device that is known here
     if not isinstance(stream, NtStandardStream):

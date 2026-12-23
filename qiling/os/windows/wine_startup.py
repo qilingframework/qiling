@@ -24,7 +24,8 @@ from typing import Callable, Mapping, Optional, Union
 from qiling import Qiling
 from qiling.exception import QlOutOfMemory
 from qiling.os.const import POINTER
-from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntregistry, ntsection, ntsync, ntthread, ntuser
+from qiling.os.windows import ntconsole, ntfile, nthandles, ntinfo, ntlocale, ntmemory, ntnsi, ntregistry, ntsection, ntsync, ntthread, ntuser, wsunix
+from qiling.os.windows.ntmemory import unix_libraries_of
 from qiling.os.windows.const import FILETIME_UNIX_EPOCH, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, REG_TYPES, STATUS_SUCCESS
 from qiling.os.windows.handle import Handle
 from qiling.os.windows.ntsyscall import STATUS_NOT_IMPLEMENTED, NtSyscallArgs, NtSyscallTable, PythonBackend
@@ -75,11 +76,29 @@ UNIX_CALLS: dict[int, Callable[[Qiling, int], int]] = {
 }
 
 
-def unix_call(ql: Qiling, code: int, params: int) -> int:
-    """Answer a call that Wine's ntdll makes to its unix half.
+# the unix halves of the DLLs other than ntdll that are answered, by the name of the DLL
+UNIX_LIBRARIES: dict[str, dict] = {'ws2_32.dll': wsunix.WS2_32}
 
-    Returns the NTSTATUS (or the call specific result, for wine_dbg_write) the guest should get.
+
+def unix_call(ql: Qiling, code: int, params: int, handle: int = 1) -> int:
+    """Answer a call that Wine's ntdll, or another of its DLLs, makes to its unix half.
+
+    Returns the NTSTATUS (or the call specific result, for wine_dbg_write) the guest should get. The unix half of ntdll has the handle 1;
+    the others have what NtQueryVirtualMemory gave their DLLs, and nothing of theirs is answered.
     """
+
+    if handle != 1:
+        # the DLL that was given this handle, and what its unix half has
+        base = next((base for base, value in unix_libraries_of(ql).items() if value == handle), None)
+        image = next((image for image in ql.loader.images if image.base == base), None)
+        function = UNIX_LIBRARIES.get(os.path.basename(image.path).casefold() if image else '', {}).get(code)
+
+        if function is None:
+            ql.log.warning(f'unix call {code} of the unix library {handle} is not implemented')
+
+            return STATUS_NOT_IMPLEMENTED
+
+        return function(ql, params)
 
     handler = UNIX_CALLS.get(code)
 
@@ -376,6 +395,7 @@ class WineStartup:
         ntmemory.register(self.backend)
         ntfile.register(self.backend)
         ntconsole.register(self.backend)
+        ntnsi.register(self.backend)
         ntsection.register(self.backend)
         ntregistry.register(self.backend)
         ntinfo.register(self.backend)
@@ -405,7 +425,7 @@ class WineStartup:
         # __wine_unix_call_dispatcher(unixlib_handle_t handle, unsigned int code, void *args)
         regs = ql.arch.regs
 
-        regs.rax = unix_call(ql, regs.edx, regs.r8)
+        regs.rax = unix_call(ql, regs.edx, regs.r8, regs.rcx)
 
     def __tracing(self, backend):
         startup = self

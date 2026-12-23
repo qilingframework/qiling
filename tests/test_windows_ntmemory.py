@@ -26,6 +26,7 @@ from qiling.os.windows.const import (
     PAGE_READWRITE,
     STATUS_CONFLICTING_ADDRESSES,
     STATUS_FREE_VM_NOT_AT_BASE,
+    STATUS_DLL_NOT_FOUND,
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
     STATUS_INVALID_INFO_CLASS,
@@ -35,6 +36,7 @@ from qiling.os.windows.const import (
     STATUS_SUCCESS,
     STATUS_UNABLE_TO_FREE_VM
 )
+from qiling.loader.loader import Image
 from qiling.os.windows.ntmemory import register
 from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
 
@@ -147,6 +149,29 @@ class NtMemoryTest(unittest.TestCase):
 
             self.assertEqual(status, STATUS_SUCCESS)
             self.assertGreaterEqual(base, 0x10000)
+
+    def test_a_dll_gets_one_handle_for_its_unix_half_and_ntdll_keeps_the_first(self):
+        # two images that the loader lists, by the base that the DLL is asked about
+        ntdll, other = Image(0x170000000, 0x170100000, 'ntdll.dll'), Image(0x178000000, 0x178100000, 'ws2_32.dll')
+        self.ql.loader.images.extend((ntdll, other))
+        self.addCleanup(lambda: [self.ql.loader.images.remove(image) for image in (ntdll, other)])
+
+        def unix_handle(address: int, length: int = 8) -> tuple:
+            status = self.syscall(NTQUERY, CURRENT_PROCESS, address, 1000, self.SCRATCH + 0x100, stack=(length, 0))
+
+            return status, self.ql.mem.read_ptr(self.SCRATCH + 0x100, 8)
+
+        handles = [unix_handle(image.base) for image in (other, ntdll, other)]
+
+        self.assertEqual([status for status, _ in handles], [STATUS_SUCCESS] * 3)
+
+        # the same DLL has the same handle, another DLL another one, and none is 1, which is the one that ntdll's unix half has
+        self.assertEqual(handles[0][1], handles[2][1])
+        self.assertNotEqual(handles[0][1], handles[1][1])
+        self.assertNotIn(1, [handle for _, handle in handles])
+
+        self.assertEqual(unix_handle(0x1234000)[0], STATUS_DLL_NOT_FOUND)
+        self.assertEqual(unix_handle(other.base, 4)[0], STATUS_INFO_LENGTH_MISMATCH)
 
     def test_reserve_then_commit(self):
         status, base, size = self.allocate(0, 0x10000, MEM_RESERVE, PAGE_NOACCESS)

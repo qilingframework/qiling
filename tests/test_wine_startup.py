@@ -308,6 +308,28 @@ class WineStartupTest(unittest.TestCase):
         _, output = self.run_wine_program('whoami.exe', '/logonid')
         self.assertTrue(output.startswith(b'S-1-5-5-0-'), output)
 
+    def test_ping_gets_replies_from_the_loopback_and_none_from_anywhere_else(self):
+        # ws2_32 starts through its unix library handle, names are resolved by the emulator, and the echo is a device control on Nsi
+        ql, output = self.run_wine_program('ping.exe', 'localhost')
+        text = output.decode()
+
+        self.assertEqual(ql.os.exit_code, 0)
+        self.assertIn('Pinging localhost [127.0.0.1] with 32 bytes of data:', text)
+        self.assertEqual(text.count('Reply from 127.0.0.1: bytes=32 time<1ms TTL=128'), 4)
+        self.assertIn('Packets: Sent = 4, Received = 4, Lost = 0 (0% loss)', text)
+
+        _, output = self.run_wine_program('ping.exe', '10.1.2.3')
+        text = output.decode()
+
+        self.assertEqual(text.count('Request timed out.'), 4)
+        self.assertIn('Packets: Sent = 4, Received = 0, Lost = 4 (100% loss)', text)
+
+        # a name that nothing resolves
+        ql, output = self.run_wine_program('ping.exe', 'nosuch.example')
+
+        self.assertIn(b'could not find host nosuch.example', output)
+        self.assertEqual(ql.os.exit_code, 1)
+
     def test_reg_reads_the_registry_the_overlay_made_for_the_prefix(self):
         _, output = self.run_wine_program('reg.exe', 'query', 'HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters', '/v', 'Hostname')
 

@@ -103,6 +103,7 @@
     "vcruntime140.dll": "719fa2f2154293753a7720a9304992386667bc3fd01bf98f59098d19329f0066",
     "vcruntime140d.dll": "a6689cc8fe9220c5b23f357c076dfb9f068bf8751c2dfa2f030df59a6db02113",
     "win32u.dll": "e35902fe2ab64e126c676fc50bb34cc57fc4658a35c124b41f023cb64c6fb3a3",
+    "ws2_32.dll": "c429f4f6298c3662abb8ce23a161e695c9f4d64df91811cce90aa6ed84d30dbf",
     "zlib1.dll": "c17c73cb781ed3b14f7a9b5b28bf59a7ff45af2b8f3f869bd40ef219c2f57688"
   },
   "wine_version": "10.0~repack-6 (Debian trixie libwine)"

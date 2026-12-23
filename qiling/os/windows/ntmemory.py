@@ -38,6 +38,7 @@ from qiling.os.windows.const import (
     PAGE_READWRITE,
     PAGE_WRITECOPY,
     STATUS_CONFLICTING_ADDRESSES,
+    STATUS_DLL_NOT_FOUND,
     STATUS_FREE_VM_NOT_AT_BASE,
     STATUS_INFO_LENGTH_MISMATCH,
     STATUS_INVALID_HANDLE,
@@ -55,6 +56,9 @@ from qiling.os.windows.nthandles import is_current_process
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 
 PAGE_SIZE = 0x1000
+
+# the class of NtQueryVirtualMemory that is Wine's own: the handle to call the unix half of a DLL
+MEMORY_WINE_UNIX_FUNCS = 1000
 ALLOCATION_GRANULARITY = 0x10000
 
 # the lowest address that a program may be given: the first 64 KB are never mapped, so that a null pointer is one
@@ -392,6 +396,17 @@ def memory_of(ql: Qiling) -> NtVirtualMemory:
     return memory
 
 
+def unix_libraries_of(ql: Qiling) -> dict:
+    """The handles of the unix halves that were asked for, by the base of the DLL they belong to"""
+
+    libraries = getattr(ql.os, 'nt_unix_libraries', None)
+
+    if libraries is None:
+        libraries = ql.os.nt_unix_libraries = {}
+
+    return libraries
+
+
 def nt_allocate_virtual_memory(ql: Qiling, args: NtSyscallArgs) -> int:
     """NtAllocateVirtualMemory(HANDLE Process, PVOID *Base, ULONG_PTR ZeroBits, PSIZE_T Size, ULONG Type, ULONG Protect)
 
@@ -454,6 +469,22 @@ def nt_query_virtual_memory(ql: Qiling, args: NtSyscallArgs) -> int:
         return STATUS_INVALID_HANDLE
 
     address, info_class, buffer, length, return_length = args[1], args[2] & 0xffffffff, args[3], args[4], args[5]
+
+    # Wine's DLLs that have a unix half ask for the handle to call it by
+    if info_class == MEMORY_WINE_UNIX_FUNCS:
+        if length != 8:
+            return STATUS_INFO_LENGTH_MISMATCH
+
+        image = next((image for image in getattr(ql.loader, 'images', ()) if image.base == address), None)
+
+        if image is None:
+            return STATUS_DLL_NOT_FOUND
+
+        # the handle of ntdll is 1; the others are made as they are asked for
+        handles = unix_libraries_of(ql)
+        ql.mem.write_ptr(buffer, handles.setdefault(address, len(handles) + 2), 8)
+
+        return STATUS_SUCCESS
 
     if info_class != MEMORY_BASIC_INFORMATION_CLASS:
         return STATUS_INVALID_INFO_CLASS

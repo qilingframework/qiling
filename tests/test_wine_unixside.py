@@ -73,6 +73,15 @@ class WineUnixSideTest(unittest.TestCase):
         self.assertEqual(result, STATUS_NOT_IMPLEMENTED)
         self.assertIn('99', '\n'.join(logs.output))
 
+    def test_a_call_to_the_unix_half_of_another_dll_is_reported_when_nothing_answers_it(self):
+        self.ql.os.nt_unix_libraries = {0x178000000: 7}
+
+        with self.assertLogs(self.ql.log, level='WARNING') as logs:
+            result = unix_call(self.ql, 5, self.DATA, handle=7)
+
+        self.assertEqual(result, STATUS_NOT_IMPLEMENTED)
+        self.assertIn('unix library 7', '\n'.join(logs.output))
+
     def test_nt_continue_restores_the_context_including_rip_and_rsp(self):
         # x64 CONTEXT: general purpose registers start at 0x78 (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi,
         # r8..r15, rip), eflags is at 0x44

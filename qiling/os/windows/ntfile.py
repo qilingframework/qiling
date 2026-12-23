@@ -146,6 +146,20 @@ class NtFile(NtCloseable):
                 pass
 
 
+# the devices that a DOS name (\\\\.\\Nsi) opens, which have no file: the network store interface, that iphlpapi talks to
+DEVICES = ('nsi',)
+
+
+class NtDevice(NtCloseable):
+    """What a handle to a device refers to"""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def close(self) -> None:
+        pass
+
+
 class NtStandardStream(NtFile):
     """What a handle of a standard stream of the emulated process refers to. The stream belongs to the emulator, which may
     replace it (`ql.os.stdout = ...`) after the process started, so it is looked up on every use; closing the handle leaves
@@ -256,6 +270,14 @@ def _open(ql: Qiling, handle_ptr: int, access: int, attributes: int, iosb: int, 
 
     if status != STATUS_SUCCESS:
         return set_io_status(ql, iosb, status)
+
+    if dos_path.casefold() in DEVICES:
+        handle = Handle(obj=NtDevice(dos_path.casefold()), name=dos_path, permissions=access)
+        ql.os.handle_manager.append(handle)
+
+        ql.mem.write_ptr(handle_ptr, handle.id, 8)
+
+        return set_io_status(ql, iosb, STATUS_SUCCESS, FILE_OPENED)
 
     found = _find_host_path(ql, dos_path)
 

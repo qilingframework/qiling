@@ -61,6 +61,7 @@ from qiling.os.windows.ntfile import (
     FILE_DIRECTORY_INFORMATION,
     FILE_ID_BOTH_DIRECTORY_INFORMATION,
     FILE_NAMES_INFORMATION,
+    NtDevice,
     NtStandardStream,
     register
 )
@@ -278,6 +279,13 @@ class NtFileTest(unittest.TestCase):
         self.assertEqual(self.create(self.dos('sub'), disposition=FILE_CREATE, options=FILE_DIRECTORY_FILE), STATUS_SUCCESS)
 
         self.assertTrue(os.path.isdir(self.host('sub')))
+
+    def test_the_nsi_device_opens_as_a_device_and_other_names_are_not_devices(self):
+        self.assertEqual(self.open('\\??\\Nsi'), STATUS_SUCCESS)
+        self.assertIsInstance(self.manager.get(self.handle()).obj, NtDevice)
+        self.assertEqual(self.manager.get(self.handle()).obj.name, 'nsi')
+
+        self.assertNotEqual(self.open('\\??\\NoSuchDevice'), STATUS_SUCCESS)
 
     # attributes by name, and setting information
 
