@@ -26,6 +26,21 @@ ram_size = 0xa00000
 load_address = 0x1000000
 entry_point = 0x1000000
 
+[WINE]
+# experimental: map wine's ntdll natively and let it load the other dlls, instead of emulating
+# them. requires wine's dlls in the rootfs, see examples/scripts/winecollector.py
+enabled = false
+# where the nls tables of wine (locale.nls, c_1252.nls...) are looked up
+nlsdir = C:\Windows\System32
+# log every NT syscall (name, first four arguments, status)
+trace_syscalls = false
+# a JSON file with what the machine has that is made up: the services that run, registry values, environment variables
+# (see qiling/os/windows/machine.py and examples/scripts/wine-machine.example.json); the default machine if empty
+machine_file =
+# what the emulated program may really reach on the network of the host: nothing, if empty. A comma separated list of [tcp:|udp:]address[/prefix][:port],
+# for example tcp:203.0.113.7:80,udp:198.51.100.0/24:53 (see qiling/os/windows/netforward.py). Everything else only sees the made-up network
+network_allow =
+
 [KERNEL]
 pid = 1996
 parent_pid = 0
@@ -39,7 +54,7 @@ current_path = C:\
 majorVersion = 10
 minorVersion = 0
 productType = 1
-language = 1093
+language = 1033
 VER_SERVICEPACKMAJOR = 0
 computername = qilingpc
 permission = root
@@ -50,7 +65,8 @@ csrss.exe = 1239
 
 [USER]
 username = Qiling
-language = 1093
+sid = S-1-5-21-1844237615-4156203213-2253684033-1001
+language = 1033
 
 [PATH]
 systemdrive = C:\

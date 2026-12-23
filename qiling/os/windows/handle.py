@@ -51,6 +51,9 @@ class HandleManager:
         self.append(Handle(id=0x80000060, name='HKEY_PERFORMANCE_NLSTEXT'))
         self.append(Handle(id=0x80000050, name='HKEY_PERFORMANCE_TEXT'))
 
+        # these are not kernel handles and the api emulation depends on them: they must not be closed
+        self.predefined = frozenset(self.handles)
+
     def append(self, handle: Handle) -> None:
         self.handles[handle.id] = handle
 

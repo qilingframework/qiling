@@ -73,6 +73,49 @@ class RegConf:
             'value' : data
         }
 
+    def canonical_key(self, key: str) -> Optional[str]:
+        """The name that `key` has in the overlay, if it has one, whatever the case it was asked for in."""
+
+        folded = key.casefold()
+
+        return next((name for name in self.conf if name.casefold() == folded), None)
+
+    def has_key(self, key: str) -> bool:
+        """Whether the overlay has `key` or any key below it, which implies it exists."""
+
+        folded = key.casefold()
+
+        return any(name.casefold() == folded or name.casefold().startswith(f'{folded}\\') for name in self.conf)
+
+    def subkey_names(self, key: str) -> list:
+        prefix = f'{key.casefold()}\\'
+        names = {}
+
+        for name in self.conf:
+            if name.casefold().startswith(prefix):
+                child = name[len(prefix):].split('\\')[0]
+                names.setdefault(child.casefold(), child)
+
+        return list(names.values())
+
+    def values(self, key: str) -> list:
+        """Returns (name, type, value) of the values of `key`"""
+
+        canonical = self.canonical_key(key)
+
+        if canonical is None:
+            return []
+
+        return [(name, REG_TYPES[item['type']], item['value']) for name, item in self.conf[canonical].items()]
+
+    def remove_key(self, key: str) -> None:
+        """Remove `key` and, with it, everything below it"""
+
+        folded = key.casefold()
+
+        for name in [n for n in self.conf if n.casefold() == folded or n.casefold().startswith(f'{folded}\\')]:
+            del self.conf[name]
+
     def save(self, fname: str):
         if self.conf:
             with open(fname, 'wb') as ofile:
@@ -115,6 +158,54 @@ class RegHive:
             sub = None
 
         return reg, sub
+
+    def __open_key(self, key: str) -> Optional[Registry.RegistryKey]:
+        parts = key.split('\\')
+
+        if parts[0] == 'HKEY_LOCAL_MACHINE':
+            if len(parts) < 2:
+                return None
+
+            reg = self.hklm.get(parts[1].upper())
+            sub = '\\'.join(parts[2:])
+
+        elif parts[0] == 'HKEY_CURRENT_USER':
+            reg = self.hkcu
+            sub = '\\'.join(parts[1:])
+
+        else:
+            return None
+
+        if reg is None:
+            return None
+
+        try:
+            return reg.open(sub) if sub else reg.root()
+        except Registry.RegistryKeyNotFoundException:
+            return None
+
+    def has_key(self, key: str) -> bool:
+        """Whether `key` exists, including the roots and the hives, which are not keys of their own"""
+
+        if key in ('HKEY_LOCAL_MACHINE', 'HKEY_CURRENT_USER'):
+            return True
+
+        return self.__open_key(key) is not None
+
+    def subkey_names(self, key: str) -> list:
+        if key == 'HKEY_LOCAL_MACHINE':
+            return list(self.hklm)
+
+        opened = self.__open_key(key)
+
+        return [] if opened is None else [subkey.name() for subkey in opened.subkeys()]
+
+    def values(self, key: str) -> list:
+        """Returns (name, type, value) of the values of `key`"""
+
+        opened = self.__open_key(key)
+
+        return [] if opened is None else [(value.name(), value.value_type(), value.value()) for value in opened.values()]
 
     def exists(self, key: str) -> bool:
         reg, sub = self.__split_reg_path(key)
@@ -277,6 +368,36 @@ class RegistryManager:
 
     def write_reg_value_into_mem(self, data_type: int, data_addr: int, data_val: Union[str, bytes, int], max_size: int, wide: bool) -> int:
         return self.__reg_mem_write(data_type, data_addr, data_val, max_size, wide)
+
+    def key_exists(self, key: str) -> bool:
+        reghive = getattr(self, 'reghive', None)
+
+        return self.regconf.has_key(key) or (reghive is not None and reghive.has_key(key))
+
+    def hive_has_key(self, key: str) -> bool:
+        reghive = getattr(self, 'reghive', None)
+
+        return reghive is not None and reghive.has_key(key)
+
+    def subkey_names(self, key: str) -> list:
+        reghive = getattr(self, 'reghive', None)
+        names = {} if reghive is None else {name.casefold(): name for name in reghive.subkey_names(key)}
+
+        for name in self.regconf.subkey_names(key):
+            names.setdefault(name.casefold(), name)
+
+        return list(names.values())
+
+    def values(self, key: str) -> list:
+        """Returns (name, type, value) of the values of `key`; those of the overlay replace those of the hive"""
+
+        reghive = getattr(self, 'reghive', None)
+        found = {} if reghive is None else {entry[0].casefold(): entry for entry in reghive.values(key)}
+
+        for entry in self.regconf.values(key):
+            found[entry[0].casefold()] = entry
+
+        return list(found.values())
 
     def save(self):
         self.regconf.save(self.regdiff)

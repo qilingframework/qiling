@@ -20,6 +20,7 @@ from qiling.arch.x86_const import FS_SEGMENT_ADDR, GS_SEGMENT_ADDR
 from qiling.const import QL_ARCH, QL_STATE
 from qiling.exception import QlErrorArch
 from qiling.os.const import POINTER
+from qiling.os.windows.wine_startup import TEB_SIZE as WINE_TEB_SIZE, WineStartup
 from qiling.os.windows.api import HINSTANCE, DWORD, LPVOID
 from qiling.os.windows.fncc import CDECL
 from qiling.os.windows.utils import has_lib_ext
@@ -226,7 +227,16 @@ class Process:
 
             self.ql.log.debug(f"Forwarding symbol {source_dll}.{source_symbol} to {target_dll}.{target_symbol}: Resolved symbol to ({forward_ea:#x})")
 
-    def load_dll(self, name: str, is_driver: bool = False) -> int:
+    def load_dll(self, name: str, is_driver: bool = False, native: bool = False) -> int:
+        """Map a dll into memory.
+
+        Args:
+            name      : dll file name
+            is_driver : whether the dll is loaded for a driver
+            native    : map the dll as is, to run its own code: its exports are not intercepted by
+                        the api hooks, its imports are not resolved and its entry point is not called
+        """
+
         dll_path, dll_name = self.__get_path_elements(name)
 
         if dll_name.startswith('api-ms-win-'):
@@ -373,7 +383,8 @@ class Process:
 
         # Add dll to IAT
         self.import_address_table[dll_name] = import_table
-        self.import_symbols.update(import_symbols)
+        if not native:
+            self.import_symbols.update(import_symbols)
 
         self.resolve_forwarded_exports()
 
@@ -394,7 +405,7 @@ class Process:
         if not is_driver:
             self.add_ldr_data_table_entry(dll_name)
 
-        if not cached or not loaded:
+        if not native and (not cached or not loaded):
             # parse directory entry import
             self.ql.log.debug(f'Init imports for {dll_name}')
             self.init_imports(dll, is_driver)
@@ -497,7 +508,13 @@ class Process:
         teb_struct = make_teb(self.ql.arch.bits)
 
         teb_addr = self.structure_last_addr
-        peb_addr = self.ql.mem.align_up(teb_addr + teb_struct.sizeof(), 0x10)
+        teb_size = teb_struct.sizeof()
+
+        # the fields of the TEB that wine's ntdll uses go well past the ones of the struct
+        if self.ql.os.profile.getboolean('WINE', 'enabled', fallback=False):
+            teb_size = max(teb_size, WINE_TEB_SIZE)
+
+        peb_addr = self.ql.mem.align_up(teb_addr + teb_size, 0x10)
 
         teb_obj = teb_struct.volatile_ref(self.ql.mem, teb_addr)
         teb_obj.StackBase  = self.stack_address + self.stack_size
@@ -623,7 +640,8 @@ class Process:
 
         pe.full_load()
 
-        for entry in pe.DIRECTORY_ENTRY_IMPORT:
+        # the directory may be present yet empty, in which case pefile does not create its entries
+        for entry in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', ()):
             dll_name = entry.dll.decode().casefold()
             self.ql.log.debug(f'Requesting imports from {dll_name}')
 
@@ -795,12 +813,12 @@ class Process:
         kusd_obj = kust_struct.volatile_ref(self.ql.mem, kusd_addr)
         kusd_obj.ImageNumberLow = 0x014c    # IMAGE_FILE_MACHINE_I386
         kusd_obj.ImageNumberHigh = 0x8664   # IMAGE_FILE_MACHINE_AMD64
-        kusd_obj.NtSystemRoot = self.ql.os.windir
+        kusd_obj.NtSystemRoot = KUSER_SHARED_DATA.system_root(self.ql.os.windir)
         kusd_obj.NtProductType = sysconf.getint('productType')
         kusd_obj.NtMajorVersion = sysconf.getint('majorVersion')
         kusd_obj.NtMinorVersion = sysconf.getint('minorVersion')
         kusd_obj.KdDebuggerEnabled = 0
-        kusd_obj.NXSupportPolicy = 0        # NX_SUPPORT_POLICY_ALWAYSOFF
+        kusd_obj.MitigationPolicies = 0     # NX_SUPPORT_POLICY_ALWAYSOFF in the two low bits
 
         self.ql.os.KUSER_SHARED_DATA = kusd_obj
 
@@ -853,6 +871,11 @@ class QlLoaderPE(QlLoader, Process):
 
         self.stack_address = self.ql.os.profile.getint(ossection, 'stack_address')
         self.stack_size    = self.ql.os.profile.getint(ossection, 'stack_size')
+
+        # wine's ntdll has frames that need the stack the image asks for, which the profile's stack is too small for
+        if pe is not None and self.ql.os.profile.getboolean('WINE', 'enabled', fallback=False):
+            self.stack_size = max(self.stack_size, pe.OPTIONAL_HEADER.SizeOfStackReserve)
+
         self.image_address = self.ql.os.profile.getint(ossection, 'image_address')
         self.dll_address   = self.ql.os.profile.getint(ossection, 'dll_address')
         self.entry_point   = self.ql.os.profile.getint(ossection, 'entry_point')
@@ -959,13 +982,21 @@ class QlLoaderPE(QlLoader, Process):
             self.ql.arch.regs.write(bp_reg, top_of_stack)
             self.ql.arch.regs.write(sp_reg, top_of_stack)
 
-            # load system dlls
-            for each in self.sys_dlls:
-                super().load_dll(each, self.is_driver)
+            if self.ql.os.profile.getboolean('WINE', 'enabled', fallback=False):
+                # wine's ntdll loads everything else by itself, once it is started
+                super().load_dll('ntdll.dll', native=True)
 
-            # parse directory entry import
-            self.ql.log.debug(f'Init imports for {self.path}')
-            super().init_imports(pe, self.is_driver)
+                self.wine_startup = WineStartup(self.ql, self)
+                self.entry_point = self.wine_startup.prepare()
+
+            else:
+                # load system dlls
+                for each in self.sys_dlls:
+                    super().load_dll(each, self.is_driver)
+
+                # parse directory entry import
+                self.ql.log.debug(f'Init imports for {self.path}')
+                super().init_imports(pe, self.is_driver)
 
             self.ql.log.debug(f'Done loading {self.path}')
 

@@ -4,16 +4,17 @@
 #
 
 import ntpath
-from typing import Callable, TextIO, Type
+from typing import Callable, Optional, TextIO, Type
 
 from unicorn import UcError
+from unicorn.x86_const import UC_X86_INS_SYSCALL
 
 from qiling import Qiling
 from qiling.arch.x86_const import GS_SEGMENT_ADDR, GS_SEGMENT_SIZE, FS_SEGMENT_ADDR, FS_SEGMENT_SIZE
 from qiling.arch.x86_utils import GDTManager, SegmentManager, SegmentManager86, SegmentManager64
 from qiling.cc import intel
 from qiling.const import QL_ARCH, QL_OS, QL_INTERCEPT
-from qiling.exception import QlErrorSyscallError, QlErrorSyscallNotFound, QlMemoryMappedError
+from qiling.exception import QlErrorArch, QlErrorBase, QlErrorSyscallError, QlErrorSyscallNotFound, QlMemoryMappedError
 from qiling.os.fcall import QlFunctionCall
 from qiling.os.memory import QlMemoryHeap
 from qiling.os.os import QlOs
@@ -26,6 +27,7 @@ from . import thread
 from . import clipboard
 from . import fiber
 from . import registry
+from .ntsyscall import NtSyscallBackend, NtSyscallDispatcher, NtSyscallTable, PythonBackend
 
 import qiling.os.windows.dlls as api
 
@@ -88,6 +90,7 @@ class QlOsWindows(QlOs):
         self.pid = self.profile.getint('KERNEL', 'pid')
 
         self.services = {}
+        self.nt_syscalls: Optional[NtSyscallDispatcher] = None
         self.load()
 
         # only after handle manager has been set up we can assign the standard streams
@@ -128,6 +131,32 @@ class QlOsWindows(QlOs):
 
         # hook win api
         self.ql.hook_code(self.hook_winapi)
+
+    def enable_nt_syscalls(self, table: NtSyscallTable, backend: Optional[NtSyscallBackend] = None) -> NtSyscallDispatcher:
+        """Answer guest NT syscalls (the x64 `syscall` instruction) through the NT syscall seam.
+
+        This is opt-in: without it the instruction is not intercepted and API emulation is
+        unchanged.
+
+        Args:
+            table   : syscall numbers and names of the DLL build the guest runs
+            backend : handles the syscalls (default: a new `PythonBackend`, available through
+                      `dispatcher.backend` to register handlers on)
+
+        Returns:
+            The dispatcher; `dispatcher.backend` may be replaced at any time.
+        """
+
+        if self.ql.arch.type is not QL_ARCH.X8664:
+            raise QlErrorArch('NT syscalls are supported for x86-64 guests only')
+
+        if self.nt_syscalls is not None:
+            raise QlErrorBase('NT syscalls are already enabled')
+
+        self.nt_syscalls = NtSyscallDispatcher(table, backend or PythonBackend())
+        self.ql.hook_insn(self.nt_syscalls, UC_X86_INS_SYSCALL)
+
+        return self.nt_syscalls
 
     def __setup_gdt(self):
         gdtm = GDTManager(self.ql)
