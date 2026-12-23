@@ -23,6 +23,7 @@ from qiling.os.windows.const import STATUS_BUFFER_OVERFLOW, STATUS_SUCCESS
 from qiling.os.windows.ntconsole import register as register_console
 from qiling.os.windows.ntsync import NtEvent, NOTIFICATION_EVENT
 from qiling.os.windows.ntsyscall import NtSyscallDispatcher, NtSyscallTable, PythonBackend
+from qiling.os.windows.machine import Machine
 from qiling.os.windows.vnet import Server
 
 NTDEVICEIOCONTROLFILE = 0x3d
@@ -369,6 +370,29 @@ class NtAfdTest(unittest.TestCase):
         self.send(client, b'HELO')
         self.receive(client)
         self.assertEqual(self.received(8), b'250 HELO')
+
+    def test_the_servers_of_the_machine_file_answer(self):
+        machine = Machine.from_dict({'servers': [{'address': '203.0.113.5', 'port': 25, 'protocol': 'tcp', 'greeting': '220 ready\r\n', 'reply': '250 ok\r\n'},
+                                                 {'port': 7, 'echo': True}]})
+        self.ql.os.machine = machine
+        self.addCleanup(delattr, self.ql.os, 'machine')
+        delattr(self.ql.os, 'network')
+        self.network = network_of(self.ql)
+
+        client = self.socket()
+        self.assertEqual(self.connect(client, '203.0.113.5', 25), STATUS_SUCCESS)
+        self.receive(client)
+        self.assertEqual(self.received(11), b'220 ready\r\n')
+
+        self.send(client, b'HELO')
+        self.receive(client)
+        self.assertEqual(self.received(8), b'250 ok\r\n')
+
+        # any address, and a datagram too
+        echo = self.socket(SOCK_DGRAM)
+        self.send(echo, b'ping', ('198.51.100.9', 7))
+        self.receive(echo)
+        self.assertEqual(self.received(4), b'ping')
 
     def poll(self, entries: list, timeout: int = 0, event: int = 0) -> tuple:
         """entries: (handle, flags); the answer is the status and the flags of each"""

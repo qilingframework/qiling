@@ -150,6 +150,9 @@ class QlWindowsThreadManagement:
 
         # (deadline on the clock, function) that run when the clock gets there, whichever thread runs
         self.timers: list = []
+
+        # functions that wait a little for what the emulator does not control (a connection to the host) when no thread can run: they say whether something came
+        self.idle_hooks: list = []
         self.thread_ret_addr = os.heap.alloc(8)
 
         # write nop to thread_ret_addr
@@ -239,6 +242,10 @@ class QlWindowsThreadManagement:
 
         waiting = cur.wait is not None
         runnable = self.__next_runnable(include_current=True)
+
+        # nothing can run, but what is outside the emulator may be about to answer
+        if runnable is None and any([hook() for hook in self.idle_hooks]):
+            runnable = self.__next_runnable(include_current=True)
 
         if runnable is None:
             # time goes by, if some thread is only waiting for it

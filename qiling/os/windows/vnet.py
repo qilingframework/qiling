@@ -22,6 +22,8 @@ import ipaddress
 from collections import deque
 from typing import Callable, Deque, Dict, List, Optional, Tuple, Union
 
+from qiling.os.windows import netforward
+
 AF_INET = 2
 SOCK_STREAM, SOCK_DGRAM = 1, 2
 
@@ -79,6 +81,22 @@ class Server:
         pass
 
 
+class StaticServer(Server):
+    """A server that says what it was told to: a greeting when a client connects, a fixed reply to everything that is sent (or, with `echo`, the same
+    data back). It is what the `servers` of a machine file make."""
+
+    def __init__(self, greeting: bytes = b'', reply: bytes = b'', echo: bool = False) -> None:
+        self.greeting = greeting
+        self.reply = reply
+        self.echo = echo
+
+    def connected(self, connection: Connection) -> Optional[bytes]:
+        return self.greeting or None
+
+    def received(self, connection: Connection, data: bytes) -> Optional[bytes]:
+        return data if self.echo else (self.reply or None)
+
+
 class _FunctionServer(Server):
     def __init__(self, function: Callable[[bytes], Optional[bytes]]) -> None:
         self.function = function
@@ -117,6 +135,9 @@ class Socket:
         self.error: Optional[str] = None
 
         self.options: Dict[Tuple[str, int], bytes] = {}
+
+        # the socket of the host that a forwarded connection (or datagram socket) is made with, and what a forwarder said
+        self.host = None
 
     @property
     def stream_type(self) -> bool:
@@ -160,6 +181,9 @@ class Network:
 
         # a function that is told of the time that a request spends without being answered, in nanoseconds
         self.spend: Callable[[int], None] = lambda nanoseconds: None
+
+        # what may leave the emulator, if anything (netforward.py)
+        self.forwarder = None
 
     # --- what is reachable
 
@@ -309,6 +333,14 @@ class Network:
             if greeting:
                 sock.receive(greeting)
 
+        elif self.forwarder is not None and self.forwarder.allows(address, port, 'tcp'):
+            try:
+                sock.host = self.forwarder.open_stream(address, port)
+            except OSError as error:
+                raise NetError(netforward.error_code(error)) from None
+
+            self.events[-1]['forwarded'] = True
+
         elif self.is_local(address):
             # the machine is there and nobody listens
             raise NetError('refused')
@@ -348,7 +380,15 @@ class Network:
 
             self.record(kind='send', address=sock.remote[0], port=sock.remote[1], protocol='tcp', data=bytes(data))
 
-            if sock.peer is not None:
+            if sock.host is not None:
+                try:
+                    sock.host.settimeout(netforward.CONNECT_TIMEOUT)
+                    sock.host.sendall(data)
+                    sock.host.settimeout(0)
+                except OSError as error:
+                    raise NetError(netforward.error_code(error)) from None
+
+            elif sock.peer is not None:
                 if sock.peer.closed or sock.peer.read_shutdown:
                     raise NetError('reset')
 
@@ -387,7 +427,18 @@ class Network:
         else:
             server = self._server_for(address, port, SOCK_DGRAM)
 
-            if server is not None:
+            if server is None and self.forwarder is not None and self.forwarder.allows(address, port, 'udp'):
+                try:
+                    if sock.host is None:
+                        sock.host = self.forwarder.open_datagram()
+
+                    self.forwarder.send_datagram(sock.host, data, address, port)
+                except OSError as error:
+                    raise NetError(netforward.error_code(error)) from None
+
+                self.events[-1]['forwarded'] = True
+
+            elif server is not None:
                 connection = Connection(sock, (address, port))
                 answer = server.received(connection, data)
 
@@ -399,6 +450,8 @@ class Network:
 
     def receive(self, sock: Socket, size: int, peek: bool = False) -> Tuple[bytes, Optional[Address], bool]:
         """(data, source, truncated) of a read of up to `size` bytes; raises 'wouldblock' if there is nothing to read yet. An empty result of a stream is the end"""
+
+        self.pump()
 
         if sock.stream_type:
             if not sock.connected:
@@ -433,6 +486,58 @@ class Network:
 
         raise NetError('wouldblock')
 
+    # --- what the host answers, for the connections that were forwarded
+
+    def hosted(self) -> List[Socket]:
+        return [sock for sock in self.sockets if sock.host is not None and not sock.closed]
+
+    def pump(self) -> bool:
+        """Take what the host's sockets have to give, without waiting: whether anything came"""
+
+        progress = False
+
+        for sock in self.hosted():
+            progress |= self._take(sock)
+
+        return progress
+
+    def wait(self, timeout: float) -> bool:
+        """Wait up to `timeout` seconds of real time for the host's sockets to have something, and take it: whether anything came"""
+
+        hosted = self.hosted()
+        ready = netforward.readable([sock.host for sock in hosted], timeout)
+
+        return any([self._take(sock) for sock in hosted if sock.host in ready])
+
+    def _take(self, sock: Socket) -> bool:
+        try:
+            if sock.stream_type:
+                data = sock.host.recv(65536)
+
+                if not data:
+                    # the host closed: the end of the stream, once
+                    sock.host.close()
+                    sock.host = None
+                    sock.peer_closed = True
+
+                    return True
+
+                sock.receive(data)
+
+                return True
+
+            data, source = sock.host.recvfrom(65536)
+            sock.receive(data, source)
+
+            return True
+        except BlockingIOError:
+            return False
+        except OSError as error:
+            sock.error = netforward.error_code(error)
+            sock.peer_closed = sock.stream_type
+
+            return True
+
     def shutdown(self, sock: Socket, how: int) -> None:
         """how: 0 receive, 1 send, 2 both"""
 
@@ -459,6 +564,10 @@ class Network:
 
         if sock.server is not None and sock.connection is not None:
             sock.server.closed(sock.connection)
+
+        if sock.host is not None:
+            sock.host.close()
+            sock.host = None
 
         # what waited to be accepted is closed, as the connections were reset
         while sock.backlog:

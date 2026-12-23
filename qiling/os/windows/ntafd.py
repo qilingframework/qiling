@@ -35,12 +35,13 @@ from qiling.os.windows.const import (
     STATUS_SUCCESS
 )
 from qiling.os.windows.machine import current
+from qiling.os.windows.netforward import Forwarder
 from qiling.os.windows.ntfile import DEVICE_NAMESPACE, NtDevice, set_io_status
 from qiling.os.windows.nthandles import lookup_handle
 from qiling.os.windows.ntsync import NtEvent
 from qiling.os.windows.ntsyscall import NtSyscallArgs, PythonBackend
 from qiling.os.windows.handle import Handle
-from qiling.os.windows.vnet import AF_INET, SOCK_DGRAM, SOCK_STREAM, NetError, Network, Socket
+from qiling.os.windows.vnet import AF_INET, SOCK_DGRAM, SOCK_STREAM, NetError, Network, Socket, StaticServer
 
 STATUS_PENDING = 0x00000103
 STATUS_TIMEOUT = 0x00000102
@@ -198,6 +199,18 @@ def network_of(ql: Qiling) -> Network:
             return [adapter.address for adapter in current(ql)[0].adapters]
 
         network = ql.os.network = Network(addresses)
+
+        # what may leave the emulator, if the profile says so: a run that has such connections waits for the host when nothing else can run
+        network.forwarder = Forwarder.parse(ql.os.profile.get('WINE', 'network_allow', fallback=''), ql.log.warning)
+
+        if network.forwarder is not None:
+            ql.os.thread_manager.idle_hooks.append(lambda: _wait_for_host(ql, network))
+
+        # the servers that the machine file makes up
+        for spec in current(ql)[0].servers:
+            kind = {'tcp': SOCK_STREAM, 'udp': SOCK_DGRAM}.get(spec.protocol)
+            network.add_server(spec.address, spec.port, StaticServer(spec.greeting, spec.reply, spec.echo), kind)
+
         network.spend = lambda nanoseconds: setattr(ql.os.thread_manager, 'clock_skew', ql.os.thread_manager.clock_skew + nanoseconds)
 
     return network
@@ -256,8 +269,24 @@ def _set_event(ql: Qiling, value: int, state: bool) -> None:
         handle.obj.state = state
 
 
+def _wait_for_host(ql: Qiling, network: Network) -> bool:
+    """Called when every thread waits: if a forwarded connection may still answer, wait a little for it. Whether something came"""
+
+    if not network.hosted():
+        return False
+
+    came = network.wait(1.0)
+
+    if came:
+        retry_pending(ql)
+
+    return came
+
+
 def retry_pending(ql: Qiling) -> None:
     """Something changed in a socket: the requests that waited for it may go on, and the events that were asked for are told"""
+
+    network_of(ql).pump()
 
     again = True
 
@@ -298,6 +327,8 @@ def _ready_flags(afd: AfdSocket) -> int:
 
     if sock is None:
         return POLL_HUP
+
+    sock.network.pump()
 
     if sock.listening:
         return POLL_ACCEPT if sock.backlog else 0

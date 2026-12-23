@@ -5,6 +5,8 @@
 
 import json
 import os
+import socket
+import threading
 import struct
 import sys
 import tempfile
@@ -242,7 +244,7 @@ class WineStartupTest(unittest.TestCase):
         self.assertIsNone(startup.blocker)
         self.assertEqual(ql.os.exit_code, 1)
 
-    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'', fresh: bool = True, machine=None, before=None) -> tuple:
+    def run_wine_program(self, name: str, *args: str, stdin: bytes = b'', fresh: bool = True, machine=None, before=None, network_allow: str = '') -> tuple:
         path = os.path.join(WINE_ROOTFS, 'bin', name)
 
         if not os.path.isfile(path):
@@ -265,6 +267,9 @@ class WineStartupTest(unittest.TestCase):
                 json.dump(machine, f)
 
             profile = {'WINE': {**WINE_PROFILE['WINE'], 'machine_file': os.path.join(directory.name, 'machine.json')}}
+
+        if network_allow:
+            profile = {'WINE': {**profile['WINE'], 'network_allow': network_allow}}
 
         ql = Qiling([path, *args], WINE_ROOTFS, verbose=QL_VERBOSE.OFF, profile=profile)
         ql.os.stdin = SimpleInStream(0)
@@ -406,6 +411,44 @@ class WineStartupTest(unittest.TestCase):
         self.assertIn(b'recv: hello from the made-up server', output)
         self.assertIsNone(ql.loader.wine_startup.blocker)
         self.assertEqual(ql.os.exit_code, 0)
+
+    def test_a_program_reaches_the_host_only_where_the_profile_allows_it(self):
+        # the same program, now with a real server on the host, which a rule of the profile allows
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+        try:
+            server.bind(('127.0.0.1', 19090))
+        except OSError:
+            server.close()
+            self.skipTest('port 19090 of the host is in use')
+
+        server.listen(1)
+        self.addCleanup(server.close)
+
+        def serve() -> None:
+            connection, _ = server.accept()
+
+            with connection:
+                connection.sendall(b'hello from the host')
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+
+        ql, output = self.run_wine_program('api_set_dll_demo.exe', network_allow='tcp:127.0.0.1:19090')
+
+        self.assertIn(b'accepted: serverIP', output)
+        self.assertIn(b'recv: hello from the host', output)
+        self.assertTrue(ql.os.network.events[0]['forwarded'])
+
+        # without the rule the host's server is not reached: nothing is there in the emulator
+        ql, output = self.run_wine_program('api_set_dll_demo.exe')
+
+        self.assertIn(b'error: serverIP', output)
+
+    def test_a_rule_of_the_profile_that_is_not_valid_stops_the_run_before_it_starts(self):
+        with self.assertRaisesRegex(Exception, 'network_allow'):
+            self.run_wine_program('api_set_dll_demo.exe', network_allow='example.com:80')
 
     def test_sc_creates_queries_starts_and_deletes_a_service_of_the_emulated_service_manager(self):
         # the service control manager is the emulator's: advapi32 would ask services.exe, over RPC. Runs of sc share what they

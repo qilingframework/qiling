@@ -167,6 +167,26 @@ class MachineTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'has to map names to addresses'):
             Machine.from_dict({'hosts': ['intranet']})
 
+    def test_servers_have_defaults_and_are_checked(self):
+        self.assertEqual(Machine().servers, [])
+
+        machine = Machine.from_dict({'servers': [{'port': 80, 'address': '203.0.113.7', 'protocol': 'tcp', 'reply': 'HTTP/1.0 200 OK'},
+                                                 {'port': 53, 'protocol': 'udp', 'reply': {'hex': '8180'}}, {'port': 7, 'echo': True, 'greeting': 'echo ready'}]})
+        web, dns, echo = machine.servers
+
+        self.assertEqual((web.address, web.port, web.protocol, web.reply), ('203.0.113.7', 80, 'tcp', b'HTTP/1.0 200 OK'))
+        self.assertEqual((dns.address, dns.protocol, dns.reply), ('0.0.0.0', 'udp', b'\x81\x80'))
+        self.assertEqual((echo.protocol, echo.echo, echo.greeting), ('both', True, b'echo ready'))
+
+        for bad, text in (({'address': '10.0.0.1'}, 'a server has to be an object with a "port"'), ({'port': 0}, 'servers\\[0\\].port'), ({'port': 1, 'protocol': 'icmp'}, 'protocol'),
+                          ({'port': 1, 'reply': 5}, 'it has to be text or'), ({'port': 1, 'reply': {'hex': 'zz'}}, 'it has to be text or'), ({'port': 1, 'echo': 'yes'}, 'echo'),
+                          ({'port': 1, 'protocol': 'udp', 'greeting': 'hi'}, 'nobody to greet'), ({'port': 1, 'colour': 1}, 'unknown entries: colour')):
+            with self.assertRaisesRegex(ValueError, text):
+                Machine.from_dict({'servers': [bad]})
+
+        with self.assertRaisesRegex(ValueError, 'listed twice'):
+            Machine.from_dict({'servers': [{'port': 80}, {'port': 80}]})
+
     def test_a_file_is_read_and_its_errors_name_the_file(self):
         self.assertEqual(Machine.load(EXAMPLE).services[-1].name, 'VBoxService')
 

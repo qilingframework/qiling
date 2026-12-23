@@ -21,6 +21,7 @@ names (see `examples/scripts/wine-machine.example.json`):
       "adapters": [ {"name": "Ethernet", "description": "Intel(R) Ethernet Connection (7) I219-V", "mac": "02:00:5e:10:00:01", "address": "192.168.1.50", "prefix": 24,
                      "gateway": "192.168.1.1", "dns": ["192.168.1.1"], "dhcp": true, "speed_mbps": 1000} ],
       "hosts": {"update.example.com": "203.0.113.7"},
+      "servers": [ {"address": "203.0.113.7", "port": 80, "protocol": "tcp", "reply": "HTTP/1.0 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n"} ],
       "services":     [ {"name": "EventLog", "display": "Windows Event Log", "type": "share", "start": "auto", "running": true} ],
       "add_services": [ {"name": "VBoxService", "display": "VirtualBox Guest Additions Service", "type": "own", "running": false} ],
       "registry":     { "HKLM\\SOFTWARE\\Vendor": { "Name": "text", "Count": 3, "Blob": {"type": "REG_BINARY", "hex": "0a0b"} } },
@@ -33,7 +34,10 @@ of the current version; the volume is what the file system says of the disk that
 the plug and play manager keeps them (`Enum`, the classes, and for disks the SCSI map). All of it is made up: the defaults are a plain desktop
 of invented names, not a recording of a machine.
 
-`hosts` maps names to the addresses that they resolve to, for `gethostbyname`, `getaddrinfo` and the like: a name that is not there, and is not one of
+`servers` makes up servers that answer what the program connects to or sends: each has a `port`, and optionally an `address` (default: any), a
+`protocol` (tcp, udp or both), a `greeting` that it says when a client connects, a `reply` that it says to everything that is sent, and `echo` to send back what
+was sent; text, or {"hex": "..."} for bytes. They are the other end of connections that would reach nothing, so that what a program sends is seen and it goes on
+to the next step. `hosts` maps names to the addresses that they resolve to, for `gethostbyname`, `getaddrinfo` and the like: a name that is not there, and is not one of
 the machine's own, does not resolve. The adapters are those that `ipconfig` and the network functions of programs list, besides the loopback that every machine has: the default is
 one Ethernet adapter, and an empty list means none. None of it connects to anything.
 
@@ -59,7 +63,8 @@ START_TYPES = {'boot': 0, 'system': 1, 'auto': 2, 'demand': 3, 'disabled': 4}
 
 ROOTS = {'hklm': 'HKEY_LOCAL_MACHINE', 'hkey_local_machine': 'HKEY_LOCAL_MACHINE', 'hkcu': 'HKEY_CURRENT_USER', 'hkey_current_user': 'HKEY_CURRENT_USER'}
 
-KNOWN_KEYS = ('cpu', 'memory', 'bios', 'os', 'volume', 'devices', 'add_devices', 'adapters', 'hosts', 'services', 'add_services', 'registry', 'environment')
+KNOWN_KEYS = ('cpu', 'memory', 'bios', 'os', 'volume', 'devices', 'add_devices', 'adapters', 'hosts', 'servers', 'services', 'add_services', 'registry', 'environment')
+SERVER_KEYS = ('address', 'port', 'protocol', 'greeting', 'reply', 'echo')
 ADAPTER_KEYS = ('name', 'description', 'mac', 'address', 'prefix', 'gateway', 'dns', 'dhcp', 'speed_mbps')
 SERVICE_KEYS = ('name', 'display', 'type', 'start', 'running', 'image')
 
@@ -237,6 +242,18 @@ class Adapter:
 
 
 @dataclass
+class ServerSpec:
+    """A made-up server, which answers connections or datagrams to an address and a port"""
+
+    port: int
+    address: str = '0.0.0.0'        # every address
+    protocol: str = 'both'          # tcp, udp or both
+    greeting: bytes = b''
+    reply: bytes = b''
+    echo: bool = False
+
+
+@dataclass
 class Machine:
     cpu: Cpu = field(default_factory=Cpu)
     memory: Memory = field(default_factory=Memory)
@@ -245,6 +262,7 @@ class Machine:
     volume: Volume = field(default_factory=Volume)
     devices: list = field(default_factory=lambda: list(DEFAULT_DEVICES))
     adapters: list = field(default_factory=lambda: [Adapter()])        # besides the loopback, which every machine has
+    servers: list = field(default_factory=list)                        # made-up servers that answer what the program connects to
     hosts: dict = field(default_factory=dict)                          # name (lower case) -> IPv4 address that the name resolves to, besides the machine's own names
     services: list = field(default_factory=lambda: list(DEFAULT_SERVICES))
     registry: dict = field(default_factory=dict)        # key (HKEY_...\\path) -> {value name -> RegistryValue}
@@ -297,6 +315,9 @@ class Machine:
 
         if 'hosts' in data:
             machine.hosts = _hosts(data['hosts'])
+
+        if 'servers' in data:
+            machine.servers = _servers(data['servers'])
 
         if 'services' in data:
             machine.services = _services(data['services'], 'services')
@@ -467,6 +488,69 @@ def _mac(value: Any, where: str) -> str:
         raise ValueError(f'{where}: it has to be a hardware address, as in 02:00:5e:10:00:01')
 
     return value.replace('-', ':').lower()
+
+
+def _payload(value: Any, where: str) -> bytes:
+    """What a server says: text, or {"hex": "..."} for bytes"""
+
+    if isinstance(value, str):
+        return value.encode('utf-8')
+
+    if isinstance(value, dict) and set(value) == {'hex'} and isinstance(value['hex'], str):
+        try:
+            return bytes.fromhex(value['hex'])
+        except ValueError:
+            pass
+
+    raise ValueError(f'{where}: it has to be text or {{"hex": "0a0b"}}')
+
+
+def _servers(entries: Any) -> list:
+    if not isinstance(entries, list):
+        raise ValueError('"servers" has to be a list')
+
+    servers = []
+
+    for i, entry in enumerate(entries):
+        here = f'servers[{i}]'
+
+        if not isinstance(entry, dict) or 'port' not in entry:
+            raise ValueError(f'{here}: a server has to be an object with a "port"')
+
+        unknown = sorted(set(entry) - set(SERVER_KEYS))
+
+        if unknown:
+            raise ValueError(f'{here}: unknown entries: {", ".join(unknown)} (the ones there are: {", ".join(SERVER_KEYS)})')
+
+        spec = ServerSpec(_number(1, 65535)(entry['port'], f'{here}.port'))
+
+        if 'address' in entry:
+            spec.address = _address(entry['address'], f'{here}.address')
+
+        if 'protocol' in entry:
+            spec.protocol = _one_of('tcp', 'udp', 'both')(entry['protocol'], f'{here}.protocol')
+
+        for key in ('greeting', 'reply'):
+            if key in entry:
+                setattr(spec, key, _payload(entry[key], f'{here}.{key}'))
+
+        if 'echo' in entry:
+            if not isinstance(entry['echo'], bool):
+                raise ValueError(f'{here}.echo: it has to be true or false')
+
+            spec.echo = entry['echo']
+
+        if spec.protocol == 'udp' and spec.greeting:
+            raise ValueError(f'{here}.greeting: a datagram server has nobody to greet')
+
+        servers.append(spec)
+
+    keys = [(spec.address, spec.port, spec.protocol) for spec in servers]
+
+    if len(set(keys)) != len(keys):
+        raise ValueError('servers: a server is listed twice for the same address, port and protocol')
+
+    return servers
 
 
 def _hosts(entries: Any) -> dict:

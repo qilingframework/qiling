@@ -246,6 +246,9 @@ class WineStartup:
 
         ql.os.machine = self.machine
 
+        # the network, so that what the profile allows to leave is checked before the run
+        ntafd.network_of(ql)
+
         self.trace: list[tuple[int, Optional[str]]] = []
         self.start_ns = time.monotonic_ns()
         self.blocker: Optional[tuple[int, Optional[str]]] = None

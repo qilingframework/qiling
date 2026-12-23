@@ -37,6 +37,9 @@ trace_syscalls = false
 # a JSON file with what the machine has that is made up: the services that run, registry values, environment variables
 # (see qiling/os/windows/machine.py and examples/scripts/wine-machine.example.json); the default machine if empty
 machine_file =
+# what the emulated program may really reach on the network of the host: nothing, if empty. A comma separated list of [tcp:|udp:]address[/prefix][:port],
+# for example tcp:203.0.113.7:80,udp:198.51.100.0/24:53 (see qiling/os/windows/netforward.py). Everything else only sees the made-up network
+network_allow =
 
 [KERNEL]
 pid = 1996
