@@ -18,6 +18,8 @@ names (see `examples/scripts/wine-machine.example.json`):
       "os":      {"product_name": "Windows 10 Pro", "build": "19045", "owner": "Example User"},
       "volume":  {"label": "Windows", "serial": "1A2B3C4D", "size_gb": 237, "free_gb": 120},
       "devices": [ {"class": "DiskDrive", "name": "Samsung SSD 860 EVO 500GB", "hardware_id": "SCSI\\DiskSamsung_SSD_860_EVO_5001B6Q", "serial": "S3Z2NB0K"} ],
+      "adapters": [ {"name": "Ethernet", "description": "Intel(R) Ethernet Connection (7) I219-V", "mac": "02:00:5e:10:00:01", "address": "192.168.1.50", "prefix": 24,
+                     "gateway": "192.168.1.1", "dns": ["192.168.1.1"], "dhcp": true, "speed_mbps": 1000} ],
       "services":     [ {"name": "EventLog", "display": "Windows Event Log", "type": "share", "start": "auto", "running": true} ],
       "add_services": [ {"name": "VBoxService", "display": "VirtualBox Guest Additions Service", "type": "own", "running": false} ],
       "registry":     { "HKLM\\SOFTWARE\\Vendor": { "Name": "text", "Count": 3, "Blob": {"type": "REG_BINARY", "hex": "0a0b"} } },
@@ -30,14 +32,19 @@ of the current version; the volume is what the file system says of the disk that
 the plug and play manager keeps them (`Enum`, the classes, and for disks the SCSI map). All of it is made up: the defaults are a plain desktop
 of invented names, not a recording of a machine.
 
+The adapters are those that `ipconfig` and the network functions of programs list, besides the loopback that every machine has: the default is
+one Ethernet adapter, and an empty list means none. None of it connects to anything.
+
 `services` replaces the default set (an empty list means none), `add_services` adds to whichever set there is. Registry values are text
 (REG_SZ), whole numbers (REG_DWORD) or `{"type": ..., "value": ...}` for the other types (`"hex"` for REG_BINARY); the root of a key is
 HKLM or HKCU (or their long names); what `registry` says is the last word, over what the other sections make. What is not in the file keeps
 its default, and anything that the file does not know is an error: a misspelled entry would otherwise be ignored without a word.
 """
 
+import ipaddress
 import json
 import os
+import re
 
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -50,7 +57,8 @@ START_TYPES = {'boot': 0, 'system': 1, 'auto': 2, 'demand': 3, 'disabled': 4}
 
 ROOTS = {'hklm': 'HKEY_LOCAL_MACHINE', 'hkey_local_machine': 'HKEY_LOCAL_MACHINE', 'hkcu': 'HKEY_CURRENT_USER', 'hkey_current_user': 'HKEY_CURRENT_USER'}
 
-KNOWN_KEYS = ('cpu', 'memory', 'bios', 'os', 'volume', 'devices', 'add_devices', 'services', 'add_services', 'registry', 'environment')
+KNOWN_KEYS = ('cpu', 'memory', 'bios', 'os', 'volume', 'devices', 'add_devices', 'adapters', 'services', 'add_services', 'registry', 'environment')
+ADAPTER_KEYS = ('name', 'description', 'mac', 'address', 'prefix', 'gateway', 'dns', 'dhcp', 'speed_mbps')
 SERVICE_KEYS = ('name', 'display', 'type', 'start', 'running', 'image')
 
 
@@ -212,6 +220,21 @@ DEFAULT_DEVICES = (
 
 
 @dataclass
+class Adapter:
+    """A network adapter, with the IPv4 address that it has"""
+
+    name: str = 'Ethernet'
+    description: str = 'Intel(R) Ethernet Connection (7) I219-V'
+    mac: str = '02:00:5e:10:00:01'
+    address: str = '192.168.1.50'
+    prefix: int = 24
+    gateway: str = '192.168.1.1'
+    dns: tuple = ('192.168.1.1',)
+    dhcp: bool = True
+    speed_mbps: int = 1000
+
+
+@dataclass
 class Machine:
     cpu: Cpu = field(default_factory=Cpu)
     memory: Memory = field(default_factory=Memory)
@@ -219,6 +242,7 @@ class Machine:
     os: OsInfo = field(default_factory=OsInfo)
     volume: Volume = field(default_factory=Volume)
     devices: list = field(default_factory=lambda: list(DEFAULT_DEVICES))
+    adapters: list = field(default_factory=lambda: [Adapter()])        # besides the loopback, which every machine has
     services: list = field(default_factory=lambda: list(DEFAULT_SERVICES))
     registry: dict = field(default_factory=dict)        # key (HKEY_...\\path) -> {value name -> RegistryValue}
     environment: dict = field(default_factory=dict)
@@ -264,6 +288,9 @@ class Machine:
 
         if 'add_devices' in data:
             machine.devices = machine.devices + _devices(data['add_devices'], 'add_devices')
+
+        if 'adapters' in data:
+            machine.adapters = _adapters(data['adapters'], 'adapters')
 
         if 'services' in data:
             machine.services = _services(data['services'], 'services')
@@ -420,6 +447,64 @@ def _devices(entries: Any, where: str) -> list:
                               *(_text(128)(entry.get(key, ''), f'{here}.{key}') for key in ('manufacturer', 'service', 'instance', 'serial'))))
 
     return devices
+
+
+def _address(value: Any, where: str) -> str:
+    try:
+        return str(ipaddress.IPv4Address(value))
+    except (ValueError, TypeError):
+        raise ValueError(f'{where}: it has to be an IPv4 address, as in 192.168.1.50') from None
+
+
+def _mac(value: Any, where: str) -> str:
+    if not isinstance(value, str) or re.fullmatch(r'([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}', value) is None:
+        raise ValueError(f'{where}: it has to be a hardware address, as in 02:00:5e:10:00:01')
+
+    return value.replace('-', ':').lower()
+
+
+def _adapters(entries: Any, where: str) -> list:
+    if not isinstance(entries, list):
+        raise ValueError(f'"{where}" has to be a list')
+
+    adapters = []
+
+    for i, entry in enumerate(entries):
+        here = f'{where}[{i}]'
+
+        if not isinstance(entry, dict):
+            raise ValueError(f'{here}: an adapter has to be an object')
+
+        unknown = sorted(set(entry) - set(ADAPTER_KEYS))
+
+        if unknown:
+            raise ValueError(f'{here}: unknown entries: {", ".join(unknown)} (the ones there are: {", ".join(ADAPTER_KEYS)})')
+
+        adapter = Adapter(**{'mac': f'02:00:5e:10:00:{i + 1:02x}'})
+
+        for key, check in (('name', _text(64, False)), ('description', _text(128, False)), ('mac', _mac), ('address', _address), ('prefix', _number(1, 32)),
+                           ('gateway', lambda value, at: '' if value == '' else _address(value, at)), ('speed_mbps', _number(1, 1_000_000))):
+            if key in entry:
+                setattr(adapter, key, check(entry[key], f'{here}.{key}'))
+
+        if 'dns' in entry:
+            servers = entry['dns'] if isinstance(entry['dns'], list) else [entry['dns']]
+            adapter.dns = tuple(_address(server, f'{here}.dns') for server in servers)
+
+        if 'dhcp' in entry:
+            if not isinstance(entry['dhcp'], bool):
+                raise ValueError(f'{here}.dhcp: it has to be true or false')
+
+            adapter.dhcp = entry['dhcp']
+
+        adapters.append(adapter)
+
+    names = [adapter.name.casefold() for adapter in adapters]
+
+    if len(set(names)) != len(names):
+        raise ValueError(f'{where}: an adapter is listed twice')
+
+    return adapters
 
 
 def _choice(value: Any, names: dict, what: str, where: str) -> int:

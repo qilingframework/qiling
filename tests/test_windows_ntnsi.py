@@ -135,7 +135,7 @@ class NtNsiTest(unittest.TestCase):
         self.assertEqual(self.ioctl(echo_request(b'\x7f\x00\x00\x01', bits=32)), STATUS_INVALID_PARAMETER)
 
         with self.assertLogs(self.ql.log, level='WARNING'):
-            self.assertEqual(self.ioctl(echo_request(b'\x7f\x00\x00\x01'), code=0x120000 | 0x400 << 2), STATUS_NOT_IMPLEMENTED)
+            self.assertEqual(self.ioctl(echo_request(b'\x7f\x00\x00\x01'), code=0x120000 | 0x404 << 2), STATUS_NOT_IMPLEMENTED)
 
 
 if __name__ == "__main__":

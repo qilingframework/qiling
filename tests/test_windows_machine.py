@@ -136,6 +136,24 @@ class MachineTest(unittest.TestCase):
 
                 self.assertIn(message, str(caught.exception))
 
+    def test_adapters_have_defaults_and_are_checked(self):
+        self.assertEqual([a.name for a in Machine().adapters], ['Ethernet'])
+        self.assertEqual(Machine.from_dict({'adapters': []}).adapters, [])
+
+        machine = Machine.from_dict({'adapters': [{'name': 'Wi-Fi', 'address': '10.0.0.7', 'prefix': 16, 'gateway': '', 'dns': '9.9.9.9', 'mac': 'AA-BB-CC-DD-EE-FF', 'dhcp': False}, {'name': 'LAN'}]})
+        wifi, lan = machine.adapters
+
+        self.assertEqual((wifi.address, wifi.prefix, wifi.gateway, wifi.dns, wifi.mac, wifi.dhcp), ('10.0.0.7', 16, '', ('9.9.9.9',), 'aa:bb:cc:dd:ee:ff', False))
+        self.assertNotEqual(wifi.mac, lan.mac)
+
+        for bad, text in (({'address': '300.1.1.1'}, 'adapters\\[0\\].address: it has to be an IPv4 address'), ({'mac': 'xyz'}, 'adapters\\[0\\].mac'),
+                          ({'prefix': 33}, 'adapters\\[0\\].prefix'), ({'dhcp': 'yes'}, 'adapters\\[0\\].dhcp'), ({'colour': 'red'}, 'unknown entries: colour')):
+            with self.assertRaisesRegex(ValueError, text):
+                Machine.from_dict({'adapters': [bad]})
+
+        with self.assertRaisesRegex(ValueError, 'listed twice'):
+            Machine.from_dict({'adapters': [{'name': 'A'}, {'name': 'a'}]})
+
     def test_a_file_is_read_and_its_errors_name_the_file(self):
         self.assertEqual(Machine.load(EXAMPLE).services[-1].name, 'VBoxService')
 

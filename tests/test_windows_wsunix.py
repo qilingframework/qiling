@@ -11,10 +11,16 @@ sys.path.append("..")
 
 from qiling import Qiling
 from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
+from qiling.os.windows.machine import Adapter, Machine
 from qiling.os.windows.wsunix import (
     ERROR_INSUFFICIENT_BUFFER,
     HOSTENT_FORMAT,
     HOSTENT_SIZE,
+    DNS_ERROR_NO_DNS_SERVERS,
+    DNS_UNIX_GET_SEARCHLIST,
+    DNS_UNIX_GET_SERVERLIST,
+    DNSAPI,
+    ERROR_MORE_DATA,
     WS_UNIX_GETHOSTBYNAME,
     WS_UNIX_GETHOSTNAME,
     WSAEFAULT,
@@ -86,6 +92,52 @@ class WsUnixTest(unittest.TestCase):
         self.assertGreater(needed, 16)
 
         self.assertEqual(self.lookup('localhost', room=needed), 0)
+
+    def serverlist(self, room: int, family: int = 0, with_buffer: bool = True) -> int:
+        self.ql.mem.write_ptr(self.SIZE, room, 4)
+        self.ql.mem.write(self.PARAMS, struct.pack('<H6xQQ', family, self.HOST if with_buffer else 0, self.SIZE))
+
+        return DNSAPI[DNS_UNIX_GET_SERVERLIST](self.ql, self.PARAMS)
+
+    def test_the_dns_servers_are_those_of_the_adapters_once_each(self):
+        machine = Machine()
+        machine.adapters = [Adapter(name='A', dns=('192.168.1.1', '8.8.8.8')), Adapter(name='B', dns=('8.8.8.8',))]
+        self.ql.os.machine = machine
+        self.addCleanup(delattr, self.ql.os, 'machine')
+
+        self.assertEqual(self.serverlist(0, with_buffer=False), 0)
+        self.assertEqual(self.ql.mem.read_ptr(self.SIZE, 4), 32 + 64 * 2)
+
+        self.assertEqual(self.serverlist(32 + 64), ERROR_MORE_DATA)
+        self.assertEqual(self.serverlist(32 + 64 * 2), 0)
+
+        count, used = struct.unpack('<II', bytes(self.ql.mem.read(self.HOST, 8)))
+        self.assertEqual((count, used), (2, 2))
+
+        for i, server in enumerate(('192.168.1.1', '8.8.8.8')):
+            at = self.HOST + 32 + 64 * i
+            self.assertEqual(self.ql.mem.read_ptr(at, 2), 2)
+            self.assertEqual(bytes(self.ql.mem.read(at + 4, 4)), bytes(int(part) for part in server.split('.')))
+            self.assertEqual(self.ql.mem.read_ptr(at + 32, 4), 16)
+
+    def test_there_are_no_dns_servers_without_adapters_and_no_ipv6_ones(self):
+        machine = Machine()
+        machine.adapters = []
+        self.ql.os.machine = machine
+        self.addCleanup(delattr, self.ql.os, 'machine')
+
+        self.assertEqual(self.serverlist(0x200), DNS_ERROR_NO_DNS_SERVERS)
+
+        machine.adapters = [Adapter()]
+        self.assertEqual(self.serverlist(0x200, family=23), DNS_ERROR_NO_DNS_SERVERS)
+
+    def test_the_search_list_is_empty(self):
+        self.ql.mem.write_ptr(self.SIZE, 0x100, 4)
+        self.ql.mem.write(self.PARAMS, struct.pack('<QQ', self.HOST, self.SIZE))
+
+        self.assertEqual(DNSAPI[DNS_UNIX_GET_SEARCHLIST](self.ql, self.PARAMS), 0)
+        self.assertEqual(self.ql.mem.read_ptr(self.SIZE, 4), 2)
+        self.assertEqual(self.ql.mem.read_ptr(self.HOST, 2), 0)
 
 
 if __name__ == "__main__":

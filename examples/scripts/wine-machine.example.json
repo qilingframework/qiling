@@ -16,6 +16,9 @@
     {"class": "Keyboard", "name": "HID Keyboard Device", "hardware_id": "HID\\VID_03F0&PID_0024&REV_0110", "manufacturer": "(Standard keyboards)", "service": "kbdhid"},
     {"class": "Mouse", "name": "HID-compliant mouse", "hardware_id": "HID\\VID_03F0&PID_094A&REV_0100", "manufacturer": "Microsoft", "service": "mouhid"}
   ],
+  "adapters": [
+    {"name": "Ethernet", "description": "Realtek PCIe GbE Family Controller", "mac": "3c:52:82:11:22:33", "address": "192.168.10.23", "prefix": 24, "gateway": "192.168.10.1", "dns": ["192.168.10.1", "1.1.1.1"], "dhcp": true, "speed_mbps": 1000}
+  ],
   "add_services": [
     {"name": "WinDefend", "display": "Microsoft Defender Antivirus Service", "type": "own", "start": "auto", "running": true},
     {"name": "VBoxService", "display": "VirtualBox Guest Additions Service", "type": "own", "start": "auto", "running": false}

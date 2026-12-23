@@ -79,7 +79,7 @@ UNIX_CALLS: dict[int, Callable[[Qiling, int], int]] = {
 
 
 # the unix halves of the DLLs other than ntdll that are answered, by the name of the DLL
-UNIX_LIBRARIES: dict[str, dict] = {'ws2_32.dll': wsunix.WS2_32}
+UNIX_LIBRARIES: dict[str, dict] = {'ws2_32.dll': wsunix.WS2_32, 'dnsapi.dll': wsunix.DNSAPI}
 
 
 def unix_call(ql: Qiling, code: int, params: int, handle: int = 1) -> int:

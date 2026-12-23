@@ -137,8 +137,15 @@ class WineStartupTest(unittest.TestCase):
         # it looks for the manifest of the executable, sets up the locale from the nls tables of the overlay, and then, to
         # prepare the thread local storage of the dll it has mapped, walks the threads of the process: the one it is running
         locale = names.index('NtInitializeNlsFiles')
-        self.assertEqual(names[locale - 1:locale + 6], ['NtOpenFile', 'NtInitializeNlsFiles', 'NtQueryDefaultLocale', 'NtGetNlsSectionPtr',
-                                                         'NtGetNextThread', 'NtQueryInformationThread', 'NtGetNextThread'])
+        self.assertEqual(names[locale - 1:locale + 2], ['NtOpenFile', 'NtInitializeNlsFiles', 'NtQueryDefaultLocale'])
+
+        # the tables it maps (the case map, and the code pages of the locale) come first
+        walk = locale + 2
+        while names[walk] == 'NtGetNlsSectionPtr':
+            walk += 1
+
+        self.assertGreater(walk, locale + 2)
+        self.assertEqual(names[walk:walk + 3], ['NtGetNextThread', 'NtQueryInformationThread', 'NtGetNextThread'])
 
         # it goes on to the dlls the program imports, msvcrt among them, and runs the program, which writes to the console and exits
         self.assertIn('msvcrt.dll', loaded)
@@ -358,6 +365,24 @@ class WineStartupTest(unittest.TestCase):
 
         self.assertIn(b'could not find host nosuch.example', output)
         self.assertEqual(ql.os.exit_code, 1)
+
+    def test_ipconfig_lists_the_adapters_of_the_machine_and_the_loopback(self):
+        ql, output = self.run_wine_program('ipconfig.exe', '/all', machine={'adapters': [
+            {'name': 'Office', 'description': 'Made Up Gigabit Adapter', 'mac': '00:11:22:33:44:55', 'address': '10.20.30.40', 'prefix': 16, 'gateway': '10.20.0.1', 'dns': ['10.20.0.2']}
+        ]})
+        text = output.decode()
+
+        self.assertEqual(ql.os.exit_code, 0)
+        self.assertIn('Hostname. . . . . . . . . . . . . : qilingpc', text)
+        self.assertIn('Ethernet adapter Office', text)
+        self.assertIn('Made Up Gigabit Adapter', text)
+        self.assertIn('00-11-22-33-44-55', text)
+        self.assertIn('10.20.30.40', text)
+        self.assertIn('10.20.0.1', text)
+        self.assertIn('127.0.0.1', text)
+
+        # what the host has is nowhere in it
+        self.assertNotIn('192.168.1.50', text)
 
     def test_sc_creates_queries_starts_and_deletes_a_service_of_the_emulated_service_manager(self):
         # the service control manager is the emulator's: advapi32 would ask services.exe, over RPC. Runs of sc share what they
