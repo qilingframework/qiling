@@ -10,8 +10,9 @@ from typing import Callable
 
 from qiling import Qiling
 from qiling.const import QL_OS, QL_ARCH, QL_ENDIAN
-from qiling.os.posix.const import EIO, NR_OPEN, EBADF, AT_FDCWD, AT_EMPTY_PATH
+from qiling.os.posix.const import EIO, NR_OPEN, EBADF, EACCES, AT_FDCWD, AT_EMPTY_PATH
 from qiling.os.posix.stat import Stat, Lstat
+from .unistd import virtual_abspath_at
 
 # Caveat: Never use types like ctypes.c_long whose size differs across platforms.
 
@@ -1212,16 +1213,31 @@ def transform_path(ql: Qiling, dirfd: int, path: int, flags: int = 0):
     path = ql.os.utils.read_cstring(path)
 
     if path.startswith('/'):
-        return None, os.path.join(ql.rootfs, path.lstrip('/'))
+        vpath = path
 
-    if dirfd == AT_FDCWD:
-        return None, ql.os.path.transform_to_real_path(path)
+    elif dirfd == AT_FDCWD:
+        vpath = ql.os.path.virtual_abspath(path)
 
-    if len(path) == 0 and flags & AT_EMPTY_PATH:
-        return None, ql.os.fd[dirfd].name
+    elif len(path) == 0 and flags & AT_EMPTY_PATH:
+        f = ql.os.fd[dirfd] if 0 <= dirfd < NR_OPEN else None
 
-    if 0 < dirfd < NR_OPEN:
-        return ql.os.fd[dirfd].fileno(), path
+        if f is None or not hasattr(f, 'name'):
+            raise OSError(EBADF, os.strerror(EBADF))
+
+        return None, f.name
+
+    else:
+        vpath = virtual_abspath_at(ql, path, dirfd)
+
+        if isinstance(vpath, int):
+            raise OSError(-vpath, os.strerror(-vpath))
+
+    real_path = ql.os.path.virtual_to_host_path(vpath)
+
+    if not ql.os.path.is_safe_host_path(real_path):
+        raise PermissionError(EACCES, f'unsafe path: {real_path}')
+
+    return None, real_path
 
 
 def ql_syscall_chmod(ql: Qiling, filename: int, mode: int):
@@ -1265,9 +1281,8 @@ def ql_syscall_fchmod(ql: Qiling, fd: int, mode: int):
 
 
 def ql_syscall_fstatat64(ql: Qiling, dirfd: int, path: int, buf_ptr: int, flags: int):
-    dirfd, real_path = transform_path(ql, dirfd, path, flags)
-
     try:
+        dirfd, real_path = transform_path(ql, dirfd, path, flags)
         stat = Stat(real_path, dirfd)
     except OSError as ex:
         ret = -ex.errno
@@ -1280,9 +1295,8 @@ def ql_syscall_fstatat64(ql: Qiling, dirfd: int, path: int, buf_ptr: int, flags:
     return ret
 
 def ql_syscall_newfstatat(ql: Qiling, dirfd: int, path: int, buf: int, flags: int):
-    dirfd, real_path = transform_path(ql, dirfd, path, flags)
-
     try:
+        dirfd, real_path = transform_path(ql, dirfd, path, flags)
         stat = Stat(real_path, dirfd)
     except OSError as ex:
         ret = -ex.errno
@@ -1460,9 +1474,8 @@ def ql_syscall_statx(ql: Qiling, dirfd: int, path: int, flags: int, mask: int, b
     def minor(dev):
         return (dev & 0xff) | ((dev >> 12) & ~0xff)
 
-    fd, real_path = transform_path(ql, dirfd, path, flags)
-    
     try:
+        fd, real_path = transform_path(ql, dirfd, path, flags)
         st = Stat(real_path, fd)
         
         if ql.arch.bits == 32:
@@ -1507,18 +1520,17 @@ def ql_syscall_lstat64(ql: Qiling, path: int, buf_ptr: int):
 
 
 def ql_syscall_mknodat(ql: Qiling, dirfd: int, path: int, mode: int, dev: int):
-    dirfd, real_path = transform_path(ql, dirfd, path)
-
     try:
-        os.mknod(real_path, mode, dev, dir_fd=dirfd)
+        _, real_path = transform_path(ql, dirfd, path)
+        os.mknod(real_path, mode, dev)
     except OSError as ex:
-        ret = -ex.errno
-    else:
-        ret = 0
+        ql.log.debug(f'mknodat({dirfd}, 0x{path:x}, 0{mode:o}, {dev}) = {-ex.errno}')
 
-    ql.log.debug(f'mknodat({dirfd}, "{real_path}", 0{mode:o}, {dev}) = {ret}')
+        return -ex.errno
 
-    return ret
+    ql.log.debug(f'mknodat({dirfd}, "{real_path}", 0{mode:o}, {dev}) = 0')
+
+    return 0
 
 
 def ql_syscall_mkdir(ql: Qiling, pathname: int, mode: int):

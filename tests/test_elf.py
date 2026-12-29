@@ -11,6 +11,7 @@ import io
 import re
 import socket
 import sys
+import tempfile
 import time
 import threading
 from ctypes import *
@@ -914,6 +915,39 @@ class ELFTest(unittest.TestCase):
         self.assertNotIn("root\n", ql.os.stdout.read().decode("utf-8"))
 
         del ql
+
+    @unittest.skipUnless(hasattr(os, "mknod"), "requires host mknod")
+    def test_elf_linux_x8664_mknodat_rootfs_containment(self):
+        mknodat_absolute = bytes.fromhex(
+            "48c7c00301000048c7c79cffffff488d351800000048c7c2a48100004d31d2"
+            "0f0548c7c03c0000004831ff0f052f2e2e2f71696c696e675f657363617065"
+            "5f6d61726b657200"
+        )
+
+        mknodat_dirfd = bytes.fromhex(
+            "48c7c00101000048c7c79cffffff488d353500000048c7c2000001004d31d2"
+            "0f054889c748c7c003010000488d351a00000048c7c2a48100004d31d20f05"
+            "48c7c03c0000004831ff0f052f002e2e2f71696c696e675f72656c5f657363"
+            "61706500"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rootfs = os.path.join(tmpdir, "rootfs")
+            os.mkdir(rootfs)
+
+            ql = Qiling(code=mknodat_absolute, rootfs=rootfs, archtype=QL_ARCH.X8664, ostype=QL_OS.LINUX, verbose=QL_VERBOSE.OFF)
+            ql.run()
+            del ql
+
+            self.assertTrue(os.path.isfile(os.path.join(rootfs, "qiling_escape_marker")))
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, "qiling_escape_marker")))
+
+            ql = Qiling(code=mknodat_dirfd, rootfs=rootfs, archtype=QL_ARCH.X8664, ostype=QL_OS.LINUX, verbose=QL_VERBOSE.OFF)
+            ql.run()
+            del ql
+
+            self.assertTrue(os.path.isfile(os.path.join(rootfs, "qiling_rel_escape")))
+            self.assertFalse(os.path.exists(os.path.join(tmpdir, "qiling_rel_escape")))
 
     @unittest.skip("stdin hijacking doesn't work as expected")
     def test_elf_linux_x8664_epoll_simple(self):
